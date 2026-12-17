@@ -72,6 +72,38 @@ try {
   await p.waitForTimeout(4200)
   assert.equal(await sw.evaluate(() => captures.length), 1)
   await ui.screenshot({ path: path.join(dir, 'deepseek.png'), fullPage: true })
+  // A manual retry with no pending jobs must not force a new page capture.
+  await field('sync').click()
+  await p.waitForTimeout(3000)
+  assert.ok(await sw.evaluate(() => calls.some(([op]) => op === 'retry')))
+  assert.equal(await sw.evaluate(() => events.filter(([op]) => op === 'capture').length), 1)
+  assert.equal(await sw.evaluate(() => captures.length), 1)
+
+  // Simulate a remote disable while the enabled polling cache is still fresh.
+  await sw.evaluate(() => {
+    const [key, binding] = [...bindings][0]
+    bindings.set(key, { ...binding, on: false, revision: binding.revision + 1 })
+    calls.length = 0
+  })
+  await p.evaluate(() => (document.querySelector('.ds-markdown').textContent = 'new answer'))
+  await wait(async () => {
+    const data = await chrome.storage.local.get()
+    return Object.entries(data).some(([k, b]) => k.startsWith('binding:') && b.on === false)
+  })
+  assert.ok(await sw.evaluate(() => calls.some(([op]) => op === 'lookup')))
+  assert.equal(await sw.evaluate(() => calls.some(([op]) => ['part', 'commit'].includes(op))), false)
+  assert.equal(await sw.evaluate(() => captures.length), 1)
+  assert.equal(
+    await sw.evaluate(async () =>
+      (await chrome.storage.local.getKeys()).some((k) => k.startsWith('pending:')),
+    ),
+    false,
+  )
+  await go(ds)
+  await visible(field('auto'))
+  assert.equal(await field('auto').isChecked(), false)
+  await field('auto').click()
+  await wait(() => document.querySelector('#deepseek [data-id=summary]').textContent.includes('已启用'))
   await go(ai)
   await visible(field('first', 'google-ai-mode'))
   await field('first', 'google-ai-mode').click()
@@ -101,14 +133,37 @@ try {
   await field('zip').click()
   await visible(ui.getByText('已取消'))
   assert.equal(await sw.evaluate(() => calls.filter((v) => v[0] === 'import').at(-1)?.[1]), 'deepseek')
+  await ui.reload()
+  await wait(() => document.querySelector('#context').textContent.includes('不支持'))
+  await ui.locator('#deepseek>summary').click()
+  await visible(field('lastImport').filter({ hasText: '已取消' }))
+  // Drop the popup's message channel before the simulated system picker returns.
+  await sw.evaluate(() => {
+    globalThis.importStarted = new Promise((hold) => {
+      importReplies.push({ hold, stats: { queued: 2, skipped: 1, failed: 3, missing: 4 } })
+    })
+  })
+  await field('zip').click()
+  await sw.evaluate(() => importStarted)
+  await ui.reload()
+  await sw.evaluate(() => finishImport())
+  await wait(() => document.querySelector('#context').textContent.includes('不支持'))
+  await ui.locator('#deepseek>summary').click()
+  await visible(field('lastImport').filter({ hasText: '已入队 2，跳过 1，未导入 3，缺少原件 4' }))
+  assert.equal(await field('lastImport', 'google-ai-mode').textContent(), '')
+  await sw.evaluate(() => importReplies.push({ error: '导出包不完整' }))
+  await field('zip').click()
+  await visible(field('lastImport').filter({ hasText: '导出包不完整' }))
   await go(ds + 'a/chat/s/second-conversation')
   await visible(field('auto'))
+  await visible(field('lastImport').filter({ hasText: '导出包不完整' }))
   await field('auto').click()
   await wait(() => !document.querySelector('#deepseek [data-id=auto]').checked)
   await p.waitForTimeout(3300)
   assert.ok(await sw.evaluate(() => calls.some((v) => v[0] === 'inspect')))
   await p.evaluate(() => (document.querySelector('aside').dataset.currentUserId = 'other-user'))
   await visible(field('first'))
+  assert.equal(await field('lastImport').textContent(), '')
   assert.equal(await sw.evaluate(() => captures.length), 1)
   await p.evaluate(() => (document.querySelector('aside').dataset.currentUserId = 'sample-alpha'))
   await visible(field('auto'))
@@ -125,7 +180,7 @@ try {
   assert.equal(await sw.evaluate(() => captures.length), 1)
   assert.deepEqual(errors, [])
   console.log(
-    'PASS popup: homepage, first consent, per-platform layout, ordinary search, 13+3 manual queue isolation, ZIP, off/inspect, switch, unknown',
+    'PASS popup: first consent, queue-only retry, remote disable, layout, 13+3 isolation, persistent ZIP outcomes, off/inspect, switch, unknown',
   )
 } catch (e) {
   console.log(

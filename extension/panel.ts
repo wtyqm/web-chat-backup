@@ -21,6 +21,22 @@ async function readPage() {
   return { tabId: t?.id, site, sid, data, key, readable: !!t?.url }
 }
 type Page = Awaited<ReturnType<typeof readPage>>
+function importReport(result: any) {
+  if (!result) return ''
+  if (result.fault) return '上次导入失败 · ' + result.fault
+  const s = result.stats
+  if (!s) return '上次导入结果待核对'
+  if (s.cancelled) return '上次导入已取消'
+  return (
+    '上次导入 · 已入队 ' +
+    s.queued +
+    '，跳过 ' +
+    s.skipped +
+    '，未导入 ' +
+    (s.failed ?? s.cards - s.eligible) +
+    (s.missing ? '，缺少原件 ' + s.missing : '')
+  )
+}
 function makeCard(site: Site) {
   const card = ($('card') as HTMLTemplateElement).content.firstElementChild!.cloneNode(
     true,
@@ -66,6 +82,7 @@ function makeCard(site: Site) {
     text('accountTitle', current ? (page.data?.manual ? '本次核对' : '登录账号') : '上次备份账号')
     text('account', request.label || r.label || (r.fault ? '暂不可用' : current ? '未识别' : '尚未关联'))
     text('pending', pending)
+    text('lastImport', importReport(r.lastImport))
     text('profile', r.profile || (bound ? '自动 · ' + r.scope.slice(0, 10) : '—'))
     show('session', session)
     const phase = page.data?.sid === sid && page.data?.phase !== '等待首次确认' ? page.data?.phase : ''
@@ -186,26 +203,15 @@ function makeCard(site: Site) {
         ...params,
       })
       if (r.fault) throw Error(r.fault)
-      if (r.stats) {
-        const s = r.stats
-        text(
-          'report',
-          s.cancelled
-            ? '已取消'
-            : '已入队 ' +
-                s.queued +
-                '，跳过 ' +
-                s.skipped +
-                '，未导入 ' +
-                (s.failed ?? s.cards - s.eligible) +
-                (s.missing ? '，缺少原件 ' + s.missing : ''),
-        )
+      if (r.lastImport) {
+        text('report', '')
+        text('lastImport', importReport(r.lastImport))
       }
       if (
         request.current &&
         request.sid &&
         page.tabId &&
-        ['pause', 'enable', 'retry'].includes(op) &&
+        ['pause', 'enable'].includes(op) &&
         !params.off
       )
         await chrome.tabs.sendMessage(page.tabId, { op: 'rescan' }).catch(() => {})

@@ -18,6 +18,7 @@ async function get<T = any>(key: string): Promise<T | undefined> {
 const valid = (s: any): s is string => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s)
 const index = (owner: string, site: Site, account: string) => ['binding', owner, site, account].join(':')
 const faultKey = (r: Route) => 'error:' + r.scope
+const importKey = (r: Route) => ['lastImport', r.owner, r.site, r.scope].join(':')
 const offKey = (r: Route, sid: string) => 'off:' + r.scope + ':' + sid
 const bufferedKey = (r: Route) => 'pending:' + r.scope + ':'
 const waiting = (r: Route) =>
@@ -29,19 +30,24 @@ async function machine(site: Site) {
   if (info.protocol !== 2 || !valid(info.owner)) throw Error('请升级本机接收程序至 0.4.0')
   return info
 }
-async function findBinding(site: Site, account: string, label = '', update?: any) {
+async function findBinding(site: Site, account: string, label = '', update?: any, fresh = false) {
   const info = await machine(site)
   const key = index(info.owner, site, account)
-  const current = await get<Binding>(key)
+  let current = await get<Binding>(key)
   const prior = unconfirmed.get(key)
-  if (!update && !current && prior && prior.until > Date.now()) return prior.result
-  unconfirmed.delete(key)
-  if (!update && active.has(key)) return active.get(key)!
-  if (!update && current && Date.now() - current.checked < 60000 && Date.now() >= current.checked)
-    return { binding: current }
   const previous = active.get(key)
-  if (previous) await previous.catch(() => {})
+  if (!update && !fresh) {
+    if (previous) return previous
+    if (!current && prior && prior.until > Date.now()) return prior.result
+    if (current && Date.now() - current.checked < 60000 && Date.now() >= current.checked)
+      return { binding: current }
+  }
+  unconfirmed.delete(key)
   const lookup = (async () => {
+    if (previous) {
+      await previous.catch(() => {})
+      current = await get<Binding>(key)
+    }
     const old = site === GOOGLE ? await get('googleConfig') : undefined
     const legacyProfile = old?.account === account ? old.profile : undefined
     if (update && update.expectedOwner !== info.owner) throw Error('授权已变化，请重新确认')
@@ -59,7 +65,17 @@ async function findBinding(site: Site, account: string, label = '', update?: any
       unconfirmed.set(key, { until: Date.now() + 30000, result })
       return result
     }
-    if (current && (current.scope !== reply.binding.scope || current.revision > reply.binding.revision))
+    if (
+      reply.owner !== info.owner ||
+      !valid(reply.binding.scope) ||
+      typeof reply.binding.on !== 'boolean' ||
+      !Number.isSafeInteger(reply.binding.revision) ||
+      reply.binding.revision < 1 ||
+      (current &&
+        (current.scope !== reply.binding.scope ||
+          current.revision > reply.binding.revision ||
+          (current.revision === reply.binding.revision && current.on !== reply.binding.on)))
+    )
       throw Error('云端账号信息已变更，请核对')
     const binding: Binding = {
       ...reply.binding,
@@ -286,7 +302,9 @@ async function fromPage(m: any, sender: chrome.runtime.MessageSender) {
     return { enabled: false }
   if (sid !== m.sid) throw Error('会话已切换')
   if (!valid(m.account)) return { enabled: false, phase: '请先核对登录账号' }
-  const { binding: b } = await findBinding(site, m.account, m.label)
+  // Only the final capture enqueues a snapshot. Check again after any attachment
+  // chunks, bypassing both the polling cache and already running lookups.
+  const { binding: b } = await findBinding(site, m.account, m.label, undefined, m.op === 'capture')
   if (!b) return { enabled: false, phase: '等待首次确认' }
   if (m.op === 'enabled' && sender.tab?.active)
     await local.set({ ['last:' + b.owner + ':' + site]: m.account })
@@ -385,9 +403,14 @@ async function panel(m: any) {
   }
   if (m.op === 'import' || m.op === 'takeout') {
     if ((site === GOOGLE) !== (m.op === 'takeout')) throw Error('导入平台不匹配')
-    const r = await rpc({ ...route, op: m.op })
-    if (r.stats?.queued) void drain(b)
-    return r
+    // A system file picker can close the popup before native messaging replies.
+    const result = await rpc({ ...route, op: m.op }).then(
+      ({ stats }) => ({ stats }),
+      (e) => ({ fault: e.message }),
+    )
+    await local.set({ [importKey(b)]: result })
+    if ('stats' in result && result.stats?.queued) void drain(b)
+    return { lastImport: result }
   }
   const status = await rpc({ ...route, op: 'status', sid })
   const unassigned = site === 'deepseek' && (await hasUnassigned())
@@ -398,6 +421,7 @@ async function panel(m: any) {
     ...b,
     enabled: b.on,
     unassigned,
+    lastImport: await get(importKey(b)),
     pending: status.pending + (await waiting(b)).length,
     syncing: drains.has(b.scope),
     off: sid && !!(await get(offKey(b, sid))),

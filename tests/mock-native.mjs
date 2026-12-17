@@ -5,6 +5,7 @@ export function mockNative() {
     captures = [],
     events = [],
     calls = [],
+    importReplies = [],
     bindings = new Map(),
     queues = new Map()
   const owner = '1'.repeat(64)
@@ -44,10 +45,21 @@ export function mockNative() {
           reply.processed = true
           queues.set(m.scope, --reply.pending)
         }
-        if (m.op === 'import' || m.op === 'takeout') reply.stats = { cancelled: true }
-        queueMicrotask(() => {
-          for (const f of handlers) f(reply)
-        })
+        const deliver = () =>
+          queueMicrotask(() => {
+            for (const f of handlers) f(reply)
+          })
+        if (m.op === 'import' || m.op === 'takeout') {
+          const result = importReplies.shift() || { stats: { cancelled: true } }
+          if (result.error) Object.assign(reply, { ok: false, error: result.error })
+          else reply.stats = result.stats
+          if (result.hold) {
+            globalThis.finishImport = deliver
+            result.hold()
+            return
+          }
+        }
+        deliver()
       },
     }
   }
@@ -55,7 +67,7 @@ export function mockNative() {
     if (s.url?.startsWith('https:'))
       events.push([m.op, s.url.split('/').pop(), s.tab?.url?.split('/').pop()])
   })
-  Object.assign(globalThis, { captures, events, calls, queues, bindings, testConnect })
+  Object.assign(globalThis, { captures, events, calls, queues, bindings, importReplies, testConnect })
 }
 export function wire(source) {
   if (!source.includes('chrome.runtime.connectNative(')) throw Error('No transport hook')
