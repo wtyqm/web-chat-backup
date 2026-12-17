@@ -39,20 +39,30 @@ try {
   await panel.goto('chrome-extension://' + id + '/panel.html')
   panel.on('pageerror', (e) => console.log('panel error', e.message))
   await panel.waitForTimeout(2200)
-  console.log('state', await panel.locator('#state').textContent())
+  console.log('state', await panel.locator('#context').textContent())
   const permission = await Promise.race([
     panel.evaluate(() => chrome.permissions.contains({ origins: ['https://chat.deepseek.com/*'] })),
     wait(3500).then(() => false),
   ])
   if (!permission) throw Error('permission prompt')
-  const enable = await Promise.race([
-    wait(10000).then(() => ({ fault: 'timeout' })),
-    panel.evaluate(() => chrome.runtime.sendMessage({ op: 'enable', on: true })),
-  ])
-  console.log('enable', enable?.enabled, enable?.fault || 'ok')
-  assert.ok(enable.enabled)
+  const account = await panel.evaluate(async () =>
+    Array.from(
+      new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode('deepseek:uid:qa-user-001')),
+      ),
+      (v) => v.toString(16).padStart(2, '0'),
+    ).join(''),
+  )
   const sid = 'qa-browser-v2-20261216-' + process.argv[2]
-  const status = () => panel.evaluate((sid) => chrome.runtime.sendMessage({ op: 'status', sid }), sid)
+  const route = { site: 'deepseek', account, current: true, sid, label: 'QA' }
+  const request = (m) => panel.evaluate((msg) => chrome.runtime.sendMessage(msg), { ...route, ...m })
+  const status = () => request({ op: 'status' })
+  const init = await status()
+  assert.equal(init.profile, 'webchat-qa')
+  Object.assign(route, { owner: init.owner, scope: init.scope, revision: init.revision || 0 })
+  const enable = init.enabled ? init : await request({ op: 'enable', choice: 'legacy', on: true })
+  assert.ok(enable.enabled)
+  Object.assign(route, { scope: enable.scope, revision: enable.revision })
   const p = await ctx.newPage()
   const token = fs.readFileSync(path.join(os.homedir(), '.config/yinxiang-skill/token'), 'utf8').trim()
   const api = connect(token)
@@ -91,7 +101,7 @@ try {
   await verifyRound(s)
   const initial = s.last.n
   const firstUpdate = s.last.updated
-  await panel.evaluate((sid) => chrome.runtime.sendMessage({ op: 'pause', sid, off: true }), sid)
+  await request({ op: 'pause', off: true })
   await p.evaluate(() =>
     document.body.insertAdjacentHTML(
       'beforeend',
@@ -102,7 +112,7 @@ try {
   assert.equal((await status()).last.n, initial)
   assert.equal((await status()).last.updated, firstUpdate)
   console.log('pause OK')
-  await panel.evaluate((sid) => chrome.runtime.sendMessage({ op: 'pause', sid, off: false }), sid)
+  await request({ op: 'pause', off: false })
   await p.evaluate(() => {
     document.querySelector('textarea').value = '合成追问'
   })
@@ -120,9 +130,9 @@ try {
   assert.ok(s.last.updated > firstUpdate)
   await verifyRound(s)
   console.log('second round', s.last?.status)
-  await panel.evaluate(() => chrome.runtime.sendMessage({ op: 'enable', on: false }))
-  assert.equal((await sw.evaluate(() => chrome.scripting.getRegisteredContentScripts())).length, 0)
-  console.log('unregistered OK')
+  assert.equal((await request({ op: 'enable', on: false })).enabled, false)
+  assert.equal((await status()).enabled, false)
+  console.log('disabled OK')
   await panel.close()
 } finally {
   await ctx.close()

@@ -4,6 +4,7 @@ import { build } from 'esbuild'
 import { execFileSync } from 'node:child_process'
 const out = 'dist/app'
 fs.mkdirSync(out + '/extension', { recursive: true })
+fs.copyFileSync('docs/使用说明.md','dist/使用说明.md')
 const common = { bundle: true, minify: false, legalComments: 'eof', logLevel: 'warning' }
 await build({
   ...common,

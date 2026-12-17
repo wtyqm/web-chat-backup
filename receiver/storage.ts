@@ -82,8 +82,9 @@ export class Queue {
       for (const [key, data] of Object.entries(packet.blobs || {}))
         blobs.set(key, Buffer.from(String(data), 'base64'))
       if (packet.snapshot.source !== 'web') throw Error('来源异常')
-      this.insert(packet.snapshot, blobs, t)
+      if (packet.snapshot.site !== this.site) throw Error('站点队列不匹配')
       this.db.prepare('DELETE FROM parts WHERE ticket=?').run(t)
+      this.insert(packet.snapshot, blobs, t)
     })
   }
   insert(s: Snapshot, blobs: Map<string, Buffer>, rid: string = randomUUID()) {
@@ -161,6 +162,8 @@ export class Queue {
     return {
       pending: this.db.prepare('SELECT count(*) AS n FROM jobs').get()!.n,
       last,
+      queueError: this.db.prepare('SELECT err FROM jobs WHERE err IS NOT NULL ORDER BY id LIMIT 1').get()
+        ?.err,
       waiting: !!err,
       error: err?.err,
     }

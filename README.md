@@ -1,13 +1,16 @@
 # Web Chat Backup · 会话归档
 
-独立的 Windows 网页会话备份工具。一个 Manifest V3 扩展按网站注册采集脚本，支持 DeepSeek 和 Google 搜索 AI Mode。当前为试用版，已验证登录后的 Chrome 从首页进入原会话时自动补录，跨物理电脑使用仍需验证。
+独立的 Windows 网页会话备份工具。一个 Manifest V3 扩展按网站注册采集脚本，支持 DeepSeek 和 Google 搜索 AI Mode。0.4.0 按当前标签页展示平台与会话，首次确认账号后，通过印象笔记私有索引恢复绑定和自动备份开关。只核对打开的会话。真实跨电脑使用仍需验证。
 
 ## 安装与使用
 
 使用交付包中的 Install.cmd 和 Authorize.cmd，详细步骤见 [安装与恢复](docs/使用说明.md)。无需将项目目录部署到使用电脑。扩展、本机接收端和印象笔记写入独立于原有 Codex 自动备份和知识库。
 
+已有备份请先升级所有设备的扩展与接收端，再在原机核对旧代号。DeepSeek 页面仅显示掩码时，需按当前对话核对登录邮箱或手机号。识别不明确时不会自动采集。新账号通过对应卡片导入、同步，旧版命令行按原代号操作。
+
 ## 源码与构建
 
+- `extension/identity.ts` 识别页面和登录账号，`receiver/accounts.ts`、`receiver/bridge.ts` 处理绑定、账号隔离与只读核对。
 - `extension/background.ts` 管理授权、采集开关、持久发送队列和原生消息通道。`extension/sites/deepseek/` 只处理已授权页面的 DOM。
 - `contracts/model.ts` 给出平台标识、会话快照、消息、附件和传输限制。
 - `receiver/imports/` 处理官方 v3 ZIP，`receiver/storage.ts` 维护 SQLite 队列、重试租约和回执，`receiver/merge.ts` 负责对齐及选择分支。
@@ -29,7 +32,7 @@ node installer/build.mjs
 
 普通用户使用扩展面板中的 Google Takeout ZIP 入口。接收端可用 `node dist/app/main.cjs --google-preview <zip>` 离线预览。确认导出属于已绑定的 Google 代号后，`--google-import <代号> <zip> --confirm` 会加入正式同步队列，`--google-drain <代号>` 处理到期任务。导入后已启用的浏览器也会自动同步。
 
-网页 mtid 的前四个解码字节按小端序读出秒级时间，只作为对应候选。导出 HTML 的带时区时间转换为 UTC 秒，mstk 仅存摘要。Google 索引 v2 在相同作用域下通过版本比较更新登记网页和导出键。索引的一个条目对应一篇笔记。跨来源合并复核问答，严格保留已有前缀，矛盾时停止。旧客户端无法写入 v2，升级所有设备后再导入。格式和时间含义来自样本观察。
+网页 mtid 的前四个解码字节按小端序读出秒级时间，只作为对应候选。导出 HTML 的带时区时间转换为 UTC 秒，mstk 仅存摘要。Google 索引从 v2 起在相同作用域下通过版本比较更新登记网页和导出键。索引的一个条目对应一篇笔记。跨来源合并复核问答，严格保留已有前缀，矛盾时停止。v3 另存账号绑定和开关，旧客户端无法继续写入，升级所有设备后再导入。格式和时间含义来自样本观察。
 
 ## Google 验证
 
@@ -39,6 +42,6 @@ node installer/build.mjs
 
 `node tests/archive.ts <ZIP路径>` 在内存里重复导入两遍并比较结果。脚本只输出汇总，不连接云端。普通回归使用虚拟笔记服务。
 
-构建后，将 WCB_CHROME 指向本机浏览器程序，运行 `node tests/spa.mjs dist/app/extension chrome` 或 `node tests/spa.mjs dist/app/extension edge`。该测试使用独立浏览器配置和合成页面，移除测试副本的原生通信权限，校验首页新建、切换、暂停、残留旧内容等场景。可通过 WCB_TEST_DIR 指定临时工作目录。
+构建后，使用 `node tests/panel.mjs` 检查弹窗与跨平台队列。测试前将 WCB_CHROME 指向本机浏览器程序，运行 `node tests/spa.mjs dist/app/extension chrome` 或 `node tests/spa.mjs dist/app/extension edge`。该测试使用独立浏览器配置和合成页面，移除测试副本的原生通信权限，校验首页新建、切换、暂停、残留旧内容等场景。可通过 WCB_TEST_DIR 指定临时工作目录。
 
 `tests/probe.mjs --write`、`tests/live.ts --write-test-book` 与 `tests/desktop.ps1` 是有真实云端写入的开发验收脚本。仅在已授权的环境中运行，使用本机用户已有的印象笔记授权和 WebChatBackup-QA 测试本。desktop.ps1 还会临时注册本机通信，在已有同名注册时拒绝替换。测试只用合成问答，使用临时浏览器配置，不向真实 DeepSeek 账号发送消息。tests/site.mjs 仅用于在全新的无登录浏览器中探测公开网页入口，若允许匿名提问会提交一个合成问题。

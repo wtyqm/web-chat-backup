@@ -6,7 +6,7 @@ export function fixture(browser) {
     body:
       '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>浏览器链路复测 ' +
       browser +
-      '</title></head><body><div class="ds-message">合成问题</div><div class="ds-message" data-generating="true"><div class="ds-markdown">半段</div></div><textarea></textarea></body></html>',
+      '</title></head><body><aside data-current-user-id="qa-user-001">QA</aside><div class="ds-message">合成问题</div><div class="ds-message" data-generating="true"><div class="ds-markdown">半段</div></div><textarea></textarea></body></html>',
   }
 }
 

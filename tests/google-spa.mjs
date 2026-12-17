@@ -15,23 +15,8 @@ manifest.permissions = manifest.permissions.filter((v) => v !== 'nativeMessaging
 fs.writeFileSync(path.join(ext, 'manifest.json'), JSON.stringify(manifest))
 const bg = path.join(ext, 'background.js')
 // Test profile has no nativeMessaging permission and no transport to the real receiver.
-fs.writeFileSync(
-  bg,
-  `
-const packets = new Map(), captures = [], events = []
-function testConnect(){
-const handlers=new Set()
-return {onMessage:{addListener(f){ handlers.add(f) },removeListener(f){handlers.delete(f)}},
-onDisconnect:{addListener(){},removeListener(){}},disconnect(){},
-postMessage(m){
- if(m.op==='part') packets.set(m.t,(packets.get(m.t)||'')+atob(m.data))
- if(m.op==='commit') captures.push(JSON.parse(new TextDecoder().decode(Uint8Array.from(packets.get(m.t),s=>s.charCodeAt(0)))).snapshot)
- queueMicrotask(()=>{for(const f of handlers) f({ok:true,pending:0,google:true,scope:"fake"})})
-}}
-}
-chrome.runtime.onMessage.addListener((m,s)=>{if(s.url?.startsWith('https:'))events.push([m.op, s.url.split('/').pop(), s.tab?.url?.split('/').pop()])});
-` + fs.readFileSync(bg, 'utf8').replaceAll('chrome.runtime.connectNative(', 'testConnect('),
-)
+import { wire, bind } from './mock-native.mjs'
+fs.writeFileSync(bg, wire(fs.readFileSync(bg, 'utf8')))
 const cfg = {
   executablePath: process.env.WCB_CHROME,
   headless: true,
@@ -55,23 +40,7 @@ try {
   await panel.goto(sw.url().replace('background.js', 'panel.html'))
 
   const site = 'google-ai-mode'
-  const profile = 'personal'
-  const account = await panel.evaluate(async () =>
-    Array.from(
-      new Uint8Array(
-        await crypto.subtle.digest('SHA-256', new TextEncoder().encode('tester@example.com')),
-      ),
-      (b) => b.toString(16).padStart(2, '0'),
-    ).join(''),
-  )
-  const result = await panel.evaluate((x) => chrome.runtime.sendMessage(x), {
-    op: 'enable',
-    on: true,
-    site,
-    profile,
-    account,
-  })
-  assert.equal(result.googleEnabled, true)
+  const route = await bind(panel, site, 'tester@example.com')
   const page = await ctx.newPage()
   const origin = 'https://www.google.com/search'
   const row = (q, a) =>
@@ -144,6 +113,9 @@ try {
     [url('thread-02'), html('thread-02', test)],
   )
   assert.notEqual(other.sid, first.sid)
+  await bind(panel, site, 'other@example.com')
+  await page.goto(url('thread-01'))
+  await out(4)
   await page.evaluate(() =>
     document
       .querySelector('button')
@@ -153,15 +125,16 @@ try {
     (body) => document.querySelector('main').insertAdjacentHTML('beforeend', body),
     row('private', 'no'),
   )
-  await out(3)
+  await out(4)
   await panel.evaluate((x) => chrome.runtime.sendMessage(x), {
+    ...route,
     op: 'pause',
     site,
     sid: first.sid,
     off: true,
   })
   await page.goto(url('thread-01'))
-  await out(3)
+  await out(4)
   console.log(
     'PASS Google search exclusion, history, stream, follow-up, stale DOM, same first question, account change, pause',
   )

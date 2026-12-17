@@ -8,44 +8,82 @@
   <body>
     <main>
       <header>
-        <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+        <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
           <rect width="32" height="32" rx="10" fill="#155849" />
           <path d="M8 10h16v4H8zM10 14v9h12v-9m-9 4h6" fill="none" stroke="#fff" stroke-width="1.7" />
         </svg>
         <h1>会话归档</h1>
-        <span id="site">Web Chat · 0.3.0</span>
+        <small id="version"></small>
       </header>
-      <section>
-        <small id="context">本机接收程序</small>
-        <h2 id="state">正在连接…</h2>
-        <div id="meta"></div>
-      </section>
-      <label>启用 DeepSeek 自动备份<input type="checkbox" id="enabled" /></label>
-      <label>启用 Google AI Mode 自动备份<input type="checkbox" id="google" /></label>
-      <label
-        >Google 账号代号<input
-          id="profile"
-          style="width: 120px; height: 24px"
-          value="personal"
-          maxlength="40"
-      /></label>
-      <small id="diag"></small>
-      <label id="per">当前会话<input type="checkbox" id="session" /></label>
-      <footer><button id="sync">立即同步</button><button id="import">DeepSeek ZIP</button></footer>
-      <button id="takeout" hidden style="width:100%;margin-top:8px">Google Takeout ZIP · 预览并导入</button>
-      <p id="report" role="status"></p>
-      <details>
+      <p id="context" role="status">正在识别当前页面…</p>
+      <div id="cards"></div>
+      <template id="card">
+        <details class="card">
+          <summary>
+            <b data-id="name"></b><span class="tag" data-id="current">当前页面</span
+            ><small data-id="summary"></small>
+          </summary>
+          <div class="inside">
+            <section data-id="session"><small>当前会话</small><strong data-id="state"></strong></section>
+            <div class="line"><span data-id="accountTitle"></span><b data-id="account"></b></div>
+            <div class="line"><span>本机待传</span><b data-id="pending"></b></div>
+            <label data-id="autoRow"
+              >自动备份<input type="checkbox" data-id="auto" role="switch"
+            /></label>
+            <label data-id="conversationRow"
+              >当前会话备份<input type="checkbox" data-id="conversation"
+            /></label>
+            <p data-id="hint" class="note"></p>
+            <button data-id="grant">授权访问此站点</button>
+            <form data-id="verify">
+              <label
+                >仅核对本次对话<input
+                  type="text"
+                  autocomplete="off"
+                  required
+                  maxlength="160"
+                  placeholder="登录邮箱或手机号"
+                  data-id="mail"
+              /></label>
+              <button type="submit">确认本次登录身份</button>
+            </form>
+            <button data-id="previous">确认关联原有备份</button>
+            <button data-id="first">开启此账号的自动备份</button>
+            <button data-id="adopt">核对并接续旧版暂存任务</button>
+            <footer data-id="actions">
+              <button data-id="sync">立即同步</button><button data-id="zip"></button>
+            </footer>
+            <p role="status" data-id="report"></p>
+            <details class="extra">
+              <summary>高级设置</summary>
+              <div class="line"><span>备份标识</span><code data-id="profile"></code></div>
+              <p data-id="help"></p>
+              <form data-id="recover">
+                <label
+                  >旧版 Google 代号<input
+                    data-id="alias"
+                    maxlength="40"
+                    required
+                    pattern="[a-zA-Z0-9_\-]{1,40}" /></label
+                ><button>核对并关联旧备份</button>
+              </form>
+            </details>
+          </div>
+        </details>
+      </template>
+      <details class="about">
         <summary>设置与使用说明</summary>
         <p>
-          先在本机运行“授权设置”，再启用自动备份。在已登录的 AI Mode 标签页中打开面板授权
-          www.google.com。只备份 AI 模式对话，目标为 google-ai-mode-sessions。两站都可用
-          personal。同一站点换电脑请沿用原代号，换账号请使用不同代号，按网站及会话暂停采集不会撤回之前的待同步记录。
+          运行本机 Authorize.cmd
+          完成印象笔记授权，再在对应网站授权插件。首次开启前请核对登录账号。仅在打开具体会话后核对内容。
         </p>
         <p>
-          Google 仅导入 AI Mode 活动 HTML 中完整的问答，不含附件。DeepSeek 导入会将官方 v3 ZIP 内所有当前分支加入上传队列。请确认这是当前配置的账号。印象笔记中请保留
-          ai-sessions 组下的 deepseek-sessions 笔记本及同步索引。
+          “立即同步”处理卡片账号在本机的待传记录。暂停采集不会撤回已有任务。开关会随账号同步，原电脑未上传的内容仍留在原电脑。
         </p>
-        <p>不要手改自动备份的笔记。原件缺失或超限时保留文件信息。更换账号前请先完成同步并重新配置。</p>
+        <p>
+          导入前请核对 ZIP 所属账号。Google Takeout 仅导入 AI Mode
+          的完整问答。请勿改写专用笔记或同步索引。
+        </p>
       </details>
     </main>
     <script src="panel.js"></script>

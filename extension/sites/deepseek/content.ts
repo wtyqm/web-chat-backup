@@ -1,3 +1,4 @@
+import { login, type Login } from '../../identity.ts'
 import Turndown from 'turndown'
 import { gfm } from 'turndown-plugin-gfm'
 import { MAX_FILE, type Snapshot, type Message, type FileRef } from '../../../contracts/model.ts'
@@ -68,6 +69,13 @@ function install() {
   const win = window as any
   if (win.__webChatBackup) return
   win.__webChatBackup = true
+  let manual: { sid: string; login: Login } | undefined
+  let priorAccount = ''
+  async function current() {
+    const found = await login('deepseek')
+    if (found || manual?.sid !== session()) manual = undefined
+    return found || manual?.login
+  }
   let timer = 0,
     revision = 0,
     last = '',
@@ -78,7 +86,9 @@ function install() {
     force = false,
     phase = '等待识别会话',
     observed = route
-  let rendered: { sid: string; first: HTMLElement; last: HTMLElement; text: string } | undefined
+  let rendered:
+    | { account?: string; sid: string; first: HTMLElement; last: HTMLElement; text: string }
+    | undefined
   let files: File[] = [],
     submitted: File[] = []
   const operation = () => {
@@ -145,11 +155,25 @@ function install() {
       route = sid
       last = ''
     }
-    const access = await chrome.runtime.sendMessage({ op: 'enabled', sid })
+    const identity = await current()
+    const account = identity?.account
+    if (priorAccount && priorAccount !== account) {
+      last = before = opid = ''
+      files = []
+      submitted = []
+      op = 0
+    }
+    priorAccount = account || ''
+    const access = await chrome.runtime.sendMessage({
+      op: 'enabled',
+      sid,
+      account,
+      label: identity?.label,
+    })
     if (rev !== revision || sid !== session()) return
     if (access?.fault) throw Error('等待页面切换完成')
     if (!access?.enabled) {
-      phase = '采集已暂停'
+      phase = access?.phase || '采集已暂停'
       submitted = []
       files = []
       return
@@ -166,6 +190,14 @@ function install() {
     // A router can replace the URL seconds before replacing the old message list.
     const firstRow = elements[0],
       lastRow = elements.at(-1)!
+    if (
+      rendered &&
+      rendered.account !== account &&
+      (rendered.first === firstRow || rendered.last === lastRow)
+    ) {
+      phase = '账号已切换，请等待页面更新或刷新'
+      return
+    }
     const textKey = firstRow.innerText + '\n' + lastRow.innerText
     if (
       rendered &&
@@ -177,7 +209,7 @@ function install() {
       phase = '等待新会话内容加载'
       return
     }
-    rendered = { sid, first: firstRow, last: lastRow, text: textKey }
+    rendered = { account, sid, first: firstRow, last: lastRow, text: textKey }
     phase = '正在识别问答'
     const snapshot: Snapshot = {
       site: 'deepseek',
@@ -188,6 +220,7 @@ function install() {
     }
     const blobs: Record<string, string> = {}
     let used = 0
+    // Keep attachment bytes local while only checking the cloud.
     for (const [i, e] of elements.entries()) {
       const r = role(e),
         text = extract(e, r)
@@ -214,9 +247,10 @@ function install() {
           : 'image-' + (names.size + 1) + '.png'
         names.add(name)
         if (
-          image.src.startsWith('blob:' + location.origin + '/') ||
-          image.src.startsWith('data:image/') ||
-          image.src.startsWith(location.origin + '/')
+          !access.inspect &&
+          (image.src.startsWith('blob:' + location.origin + '/') ||
+            image.src.startsWith('data:image/') ||
+            image.src.startsWith(location.origin + '/'))
         ) {
           try {
             const response = await fetch(image.src, { redirect: 'error' })
@@ -225,7 +259,7 @@ function install() {
           } catch {}
         }
       }
-      if (r === 'user' && i === elements.length - 2 && op)
+      if (!access.inspect && r === 'user' && i === elements.length - 2 && op)
         for (const file of submitted) {
           if (names.has(file.name) || e.innerText.includes(file.name)) {
             names.add(file.name)
@@ -276,6 +310,10 @@ function install() {
     if (/已停止生成|生成已停止|网络错误|生成失败|generation stopped/i.test(elements.at(-1)!.innerText))
       lastMsg.state = 'INCOMPLETE'
     const fingerprint = JSON.stringify([
+      account,
+      access.scope,
+      access.inspect,
+      snapshot.partial,
       snapshot.title,
       msgs.map((m) => [m.role, m.id, m.text, m.state, m.files.map((f) => f.name)]),
     ])
@@ -299,12 +337,14 @@ function install() {
     phase = '正在提交当前会话'
     const encoded = JSON.stringify(blobs)
     const chunks: string[] = []
-    if (encoded.length > 2000000) {
+    if (!access.inspect && encoded.length > 2000000) {
       const ticket = crypto.randomUUID()
       for (let i = 0; i < encoded.length; i += 2000000) {
         const key = 'piece:' + ticket + ':' + chunks.length
         const ok = await chrome.runtime.sendMessage({
           op: 'blob',
+          account,
+          scope: access.scope,
           sid,
           key,
           data: encoded.slice(i, i + 2000000),
@@ -314,8 +354,13 @@ function install() {
       }
     }
     if (rev !== revision || sid !== session()) return
+    if ((await current())?.account !== account || rev !== revision) return
     const res = await chrome.runtime.sendMessage({
       op: 'capture',
+      account,
+      sid,
+      inspect: access.inspect,
+      scope: access.scope,
       snapshot,
       blobs: chunks.length ? {} : blobs,
       chunks,
@@ -332,6 +377,7 @@ function install() {
   function schedule() {
     if (!chrome.runtime?.id) return
     if (observed !== session()) {
+      manual = undefined
       observed = session()
       phase = '等待识别会话'
     }
@@ -348,6 +394,13 @@ function install() {
       2100,
     )
   }
+  window.addEventListener('pagehide', () => {
+    manual = undefined
+  })
+  window.addEventListener('storage', () => {
+    manual = undefined
+    schedule()
+  })
   window.addEventListener('popstate', schedule)
   window.addEventListener('pageshow', schedule)
   ;(window as any).navigation?.addEventListener('currententrychange', schedule)
@@ -358,9 +411,28 @@ function install() {
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ['aria-busy', 'data-generating', 'disabled'],
+    attributeFilter: [
+      'data-current-user-id',
+      'data-user-id',
+      'data-email',
+      'aria-label',
+      'aria-busy',
+      'data-generating',
+      'disabled',
+    ],
   })
   chrome.runtime.onMessage.addListener((m, _s, reply) => {
+    if (m.op === 'identity') {
+      void current().then((identity) => reply({ identity, sid: session(), phase, manual: !!manual }))
+      return true
+    }
+    if (m.op === 'verify' && session() && m.sid === session() && m.login) {
+      manual = { sid: session()!, login: m.login }
+      last = ''
+      schedule()
+      reply(true)
+      return
+    }
     if (m.op === 'phase') {
       reply({ sid: session(), phase })
       return
@@ -372,6 +444,10 @@ function install() {
       reply(true)
     }
   })
+  const timerCheck = setInterval(() => {
+    if (!chrome.runtime?.id) clearInterval(timerCheck)
+    else if (session()) schedule()
+  }, 30000)
   schedule()
 }
 install()

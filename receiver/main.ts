@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import { Bridge, type Config } from './bridge.ts'
+import { legacyScope } from './accounts.ts'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { Queue } from './storage.ts'
@@ -62,36 +64,48 @@ function powershell(script: string) {
 let queue: Queue | undefined,
   cloud: Cloud | undefined,
   activeScope = ''
+function config(): Config {
+  const file = path.join(dir, 'config.json')
+  if (!fs.existsSync(file)) throw Error('请先运行本机授权设置')
+  return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\ufeff/, ''))
+}
 function setup(profile?: string) {
-  if (profile !== undefined && !/^[\w-]{1,40}$/.test(profile)) throw Error('Google 账号代号无效')
-  const conf = path.join(dir, 'config.json')
-  if (!fs.existsSync(conf)) throw Error('请先运行本机授权设置')
-  const cfg = JSON.parse(fs.readFileSync(conf, 'utf8').replace(/^\ufeff/, ''))
-  const scope = hash(
-    JSON.stringify(profile ? [cfg.account, 'google-ai-mode', profile] : [cfg.account, cfg.profile]),
-  )
+  const cfg = config()
+  const site = profile ? 'google-ai-mode' : 'deepseek'
+  return openQueue(site, legacyScope(cfg.account, site, profile || cfg.profile))
+}
+function openQueue(site: 'deepseek' | 'google-ai-mode', scope: string) {
   if (!queue || scope !== activeScope) {
     queue?.db.close()
-    queue = new Queue(path.join(dir, scope + '.sqlite'), scope, profile ? 'google-ai-mode' : 'deepseek')
+    queue = new Queue(path.join(dir, scope + '.sqlite'), scope, site)
     queue.cleanup()
     cloud = undefined
     activeScope = scope
   }
+  if (queue.site !== site) throw Error('站点已变更')
   return queue
 }
-function online(q: Queue) {
-  if (!cloud) {
+let client: any,
+  clientOwner = ''
+function api(conf: Config) {
+  if (!client || clientOwner !== conf.account) {
     const token = powershell(
       "$s=Get-Content -Raw -LiteralPath (Join-Path $env:LOCALAPPDATA 'WebChatBackup/data/auth.dpapi') | ConvertTo-SecureString;[Net.NetworkCredential]::new('', $s).Password",
     )
-    const conf = JSON.parse(
-      fs.readFileSync(path.join(dir, 'config.json'), 'utf8').replace(/^\ufeff/, ''),
-    )
     if (accountKey(token) !== conf.account) throw Error('授权账号不匹配')
+    client = connect(token)
+    clientOwner = conf.account
+  }
+  return client
+}
+const bridge = new Bridge(openQueue, api)
+function online(q: Queue) {
+  if (!cloud) {
+    const conf = config()
     if (conf.profile === 'webchat-qa' && q.site === 'google-ai-mode') throw Error('验收配置禁止正式同步')
     if (q !== queue) throw Error('配置已变更')
     cloud = new Cloud(
-      connect(token),
+      api(conf),
       q.site === 'google-ai-mode' ? googleTarget : conf.profile === 'webchat-qa' ? qa : target,
       undefined,
       q,
@@ -173,9 +187,11 @@ async function tick(q: Queue) {
     return 'failed'
   }
 }
-async function load(file: string, validate = false) {
+async function load(file: string, validate = false, destination?: Queue) {
   if (!file) return { cancelled: true }
-  const q = validate ? null : setup()
+  if (!validate && !destination && config().automatic)
+    throw Error('请在插件的 DeepSeek 卡片中确认账号并导入')
+  const q = validate ? null : (destination ?? setup())
   const seen = new Set<string>()
   let skipped = 0,
     images = 0,
@@ -206,12 +222,24 @@ async function load(file: string, validate = false) {
 async function handle(m: any) {
   const google = m?.site === 'google-ai-mode'
   if (m?.site && !google && m.site !== 'deepseek') throw Error('未知站点')
-  if (google && (typeof m.profile !== 'string' || !m.profile || m.op === 'import'))
-    throw Error('请核对 Google 账号代号')
-  const q = setup(google ? m.profile : undefined)
-  if (google && m.op !== 'status' && m.scope !== q.scope) throw Error('账号已变更，已保留待传数据')
-  if (!m || m.v !== 1) throw Error('请更新接收程序和扩展')
-  if (google) q.verifyGoogleAccount(m.account)
+  let q: Queue
+  if (m?.v === 2) {
+    const result = await bridge.route(config(), m)
+    if (result.response) return result.response
+    if (!result.q) throw Error('当前账号未确认')
+    q = result.q
+    if ((google && m.op === 'import') || (!google && m.op === 'takeout'))
+      throw Error('请选择对应平台导入')
+  } else {
+    if (m?.v !== 1 || config().automatic) throw Error('请更新接收程序和扩展')
+    if (google && (!m.profile || typeof m.profile !== 'string' || m.op === 'import'))
+      throw Error('请核对 Google 账号代号')
+    q = setup(google ? m.profile : undefined)
+    if (q.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='login_binding'").get())
+      throw Error('请升级扩展并重新加载页面')
+    if (google && m.op !== 'status' && m.scope !== q.scope) throw Error('账号已变更，已保留待传数据')
+    if (google) q.verifyGoogleAccount(m.account)
+  }
   if (google && m.op === 'takeout') {
     const file = powershell(
       "Add-Type -AssemblyName System.Windows.Forms;$f=New-Object Windows.Forms.OpenFileDialog;$f.Filter='Google Takeout ZIP|*.zip';if($f.ShowDialog() -eq 'OK'){$f.FileName}",
@@ -222,7 +250,7 @@ async function handle(m: any) {
     if (!eligible) throw Error('没有可确认的完整问答')
     const message =
       'Google AI Mode · ' +
-      m.profile +
+      (m.v === 2 ? '账号标识 ' + m.account.slice(0, 8) : m.profile) +
       '。共 ' +
       cards +
       ' 条活动，完整问答 ' +
@@ -245,13 +273,14 @@ async function handle(m: any) {
   if (m.op === 'part') q.part(m.t, m.i, m.data)
   else if (m.op === 'commit') q.commit(m.t, m.total, m.sha)
   else if (m.op === 'tick') {
-    if (!(await bulkTick(q))) await tick(q)
+    const processed = (await bulkTick(q)) || (await tick(q))
+    return { ...q.status(m.sid), google: true, scope: q.scope, processed: !!processed }
   } else if (m.op === 'retry') q.db.exec('UPDATE jobs SET due=0 WHERE lease IS NULL')
   else if (m.op === 'import') {
     const file = powershell(
       "Add-Type -AssemblyName System.Windows.Forms;$f=New-Object Windows.Forms.OpenFileDialog;$f.Filter='DeepSeek ZIP|*.zip';if($f.ShowDialog() -eq 'OK'){$f.FileName}",
     )
-    return { stats: await load(file) }
+    return { stats: await load(file, false, q) }
   } else if (m.op !== 'status') throw Error('未知操作')
   if (m.op === 'part') return {}
   return { ...q.status(m.sid), google: true, scope: q.scope }
@@ -325,7 +354,10 @@ async function main() {
     const account = accountKey(t)
     await connect(t).listNotebooks()
     fs.renameSync(path.join(dir, 'pending.dpapi'), path.join(dir, 'auth.dpapi'))
-    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ profile, account }))
+    const previous = fs.existsSync(path.join(dir, 'config.json')) ? config() : null
+    const automatic = process.argv[4] === '--auto'
+    const cfg = automatic && previous?.account === account ? previous : { profile, account, automatic }
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(cfg))
     console.log('授权成功')
   } else if (cli === '--import' || cli === '--validate')
     console.log(await load(process.argv[3], cli === '--validate'))
@@ -338,7 +370,7 @@ async function main() {
       bound: !!q.binding(),
       pending: q.status().pending,
     })
-  } else if (cli === '--status') console.log({ receiver: '0.3.0', ...setup().status() })
+  } else if (cli === '--status') console.log({ receiver: '0.4.0', ...setup().status() })
   else if (cli === '--drain') {
     const q = setup(),
       stats: Record<string, number> = {}

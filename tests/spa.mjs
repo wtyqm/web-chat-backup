@@ -15,23 +15,8 @@ manifest.permissions = manifest.permissions.filter((v) => v !== 'nativeMessaging
 fs.writeFileSync(path.join(ext, 'manifest.json'), JSON.stringify(manifest))
 const bg = path.join(ext, 'background.js')
 // Test profile has no nativeMessaging permission and no transport to the real receiver.
-fs.writeFileSync(
-  bg,
-  `
-const packets = new Map(), captures = [], events = []
-function testConnect(){
-const handlers=new Set()
-return {onMessage:{addListener(f){ handlers.add(f) },removeListener(f){handlers.delete(f)}},
-onDisconnect:{addListener(){},removeListener(){}},disconnect(){},
-postMessage(m){
- if(m.op==='part') packets.set(m.t,(packets.get(m.t)||'')+atob(m.data))
- if(m.op==='commit') captures.push(JSON.parse(new TextDecoder().decode(Uint8Array.from(packets.get(m.t),s=>s.charCodeAt(0)))).snapshot)
- queueMicrotask(()=>{for(const f of handlers) f({ok:true,pending:0})})
-}}
-}
-chrome.runtime.onMessage.addListener((m,s)=>{if(s.url?.startsWith('https:'))events.push([m.op, s.url.split('/').pop(), s.tab?.url?.split('/').pop()])});
-` + fs.readFileSync(bg, 'utf8').replaceAll('chrome.runtime.connectNative(', 'testConnect('),
-)
+import { wire, bind } from './mock-native.mjs'
+fs.writeFileSync(bg, wire(fs.readFileSync(bg, 'utf8')))
 const cfg = {
   executablePath: process.env.WCB_CHROME,
   headless: true,
@@ -54,13 +39,11 @@ try {
   const panel = await ctx.newPage()
   await panel.goto(sw.url().replace('background.js', 'panel.html'))
   // Exercise registration at startup as well as the enable path.
-  const enabled = await panel.evaluate(() => chrome.runtime.sendMessage({ op: 'enable', on: true }))
-  console.log('enabled', enabled)
-  assert.equal(enabled.enabled, true)
+  const route = await bind(panel, 'deepseek', 'deepseek:uid:qa-user-001')
   const p = await ctx.newPage()
   p.on('pageerror', (e) => console.log('page error', e.message))
   const html =
-    '<div class="ds-message">ping</div><div class="ds-message"><div class="ds-think-content"><div class="ds-markdown">private</div></div><div class="ds-markdown">pong 🏓</div><button>copy</button></div><textarea></textarea>'
+    '<aside data-current-user-id="qa-user-001">Account</aside><div class="ds-message">ping</div><div class="ds-message"><div class="ds-think-content"><div class="ds-markdown">private</div></div><div class="ds-markdown">pong 🏓</div><button>copy</button></div><textarea></textarea>'
   await ctx.route('https://chat.deepseek.com/**', (r) =>
     r.fulfill({
       contentType: 'text/html; charset=utf-8',
@@ -106,7 +89,10 @@ try {
   await out('mutations')
   await p.evaluate(() => history.pushState({}, '', '/a/chat/s/stale-test'))
   await out('old DOM after new URL')
-  await panel.evaluate(() => chrome.runtime.sendMessage({ op: 'pause', sid: 'paused-test', off: true }))
+  await panel.evaluate(
+    (x) => chrome.runtime.sendMessage({ ...x, op: 'pause', sid: 'paused-test', off: true }),
+    route,
+  )
   await p.evaluate((html) => {
     history.pushState({}, '', '/a/chat/s/paused-test')
     document.body.innerHTML = html
@@ -129,7 +115,15 @@ try {
       ['ping', 'pong 🏓'],
     ]),
   )
-  console.log('PASS 8 cases')
+  await bind(panel, 'deepseek', 'deepseek:uid:qa-user-002')
+  await p.evaluate(() => (document.querySelector('aside').dataset.currentUserId = 'qa-user-002'))
+  assert.equal((await out('account changed before DOM')).captures.length, 6)
+  await p.evaluate(
+    (body) => (document.body.innerHTML = body),
+    html.replace('qa-user-001', 'qa-user-002').replace('ping', 'changed'),
+  )
+  assert.equal((await out('second account ready')).captures[6][2][0], 'changed')
+  console.log('PASS 10 cases')
 } finally {
   await ctx.close()
 }

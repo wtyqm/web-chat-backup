@@ -1,173 +1,285 @@
-import { GOOGLE, isMode, thread, identify, fingerprint } from './sites/google-ai-mode/identity.ts'
-let google = false
-const el = (id: string) => document.getElementById(id) as HTMLInputElement
-const report = (s: string) => (el('report').textContent = s)
-let sid: string | undefined,
-  tab: number | undefined,
-  block = false
-async function refresh(op = 'status', extra: object = {}) {
-  try {
-    const r = await chrome.runtime.sendMessage({ op, sid, site: google ? GOOGLE : 'deepseek', ...extra })
-    if (r.googleEnabled !== undefined) {
-      el('google').checked = r.googleEnabled
-      el('takeout').hidden = !r.googleEnabled
-      el('profile').disabled = r.googleEnabled
-      if (r.profile && r.googleEnabled) el('profile').value = r.profile
-    }
-    if (google) {
-      r.enabled = r.googleEnabled
-      el('site').textContent = 'Google AI Mode'
-      const d = await chrome.runtime.sendMessage({ op: 'status' })
-      el('enabled').checked = !!d.enabled
-    }
-    if (!google && r.enabled !== undefined) el('enabled').checked = r.enabled
-    el('session').checked = !r.off
-    el('per').hidden = !sid || !r.enabled
-    el('context').textContent = sid ? '当前会话 · ' + sid.slice(-6) : '本机接收程序'
-    let capture = ''
-    if (sid && tab && r.enabled && !r.off) {
-      const result = await chrome.tabs.sendMessage(tab, { op: 'phase' }).catch(() => undefined)
-      if (google) el('diag').textContent = result?.info || ''
-      capture = !result
-        ? '请刷新当前会话页面'
-        : result.sid !== sid
-          ? '会话已切换，请重开面板'
-          : result.phase
-    }
-    el('state').textContent =
-      r.fault ||
-      r.error ||
-      (r.waiting
-        ? '已暂存，等待同步'
-        : sid && (!r.enabled || r.off)
-          ? '采集已暂停'
-          : capture || r.last?.status || (sid ? '尚无同步回执' : '已连接'))
-    el('meta').textContent =
-      (r.last ? r.last.n + ' 轮 · ' : '') + '本机待传 ' + ((r.pending || 0) + (r.buffered || 0)) + ' 项'
-    if (r.fault) report('请运行接收程序安装包并完成授权。')
-  } catch {
-    report('请重新打开扩展。')
-  }
+import { context, origins, type Site } from './identity.ts'
+import { fingerprint, GOOGLE } from './sites/google-ai-mode/identity.ts'
+const $ = (id: string) => document.getElementById(id)!
+const host = $('cards')
+const send = (m: any) => chrome.runtime.sendMessage(m)
+const tab = async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
+const names = { deepseek: 'DeepSeek', [GOOGLE]: 'Google AI Mode' }
+$('version').textContent = 'Web Chat · ' + chrome.runtime.getManifest().version
+let busy = false,
+  refreshing = false,
+  pageKey = '',
+  epoch = 0
+async function readPage() {
+  const t = await tab()
+  const { site, sid } = await context(t?.url)
+  const data =
+    t?.id && site
+      ? await chrome.tabs.sendMessage(t.id, { op: 'identity' }).catch(() => undefined)
+      : undefined
+  const key = JSON.stringify([t?.id, site, sid, data?.identity?.account, !!t?.url])
+  return { tabId: t?.id, site, sid, data, key, readable: !!t?.url }
 }
-el('enabled').onchange = async () => {
-  const on = el('enabled').checked
-  if (on && !(await chrome.permissions.request({ origins: ['https://chat.deepseek.com/*'] }))) {
-    el('enabled').checked = false
-    return
+type Page = Awaited<ReturnType<typeof readPage>>
+function makeCard(site: Site) {
+  const card = ($('card') as HTMLTemplateElement).content.firstElementChild!.cloneNode(
+    true,
+  ) as HTMLDetailsElement
+  card.id = site
+  host.append(card)
+  const el = (id: string) => card.querySelector<HTMLElement>('[data-id="' + id + '"]')!
+  const input = (id: string) => el(id) as HTMLInputElement
+  const show = (id: string, v: unknown) => (el(id).hidden = !v)
+  const text = (id: string, v: string) => (el(id).textContent = v)
+  text('name', names[site])
+  text('zip', site === GOOGLE ? '导入 Takeout ZIP' : '导入 DeepSeek ZIP')
+  text(
+    'help',
+    site === GOOGLE
+      ? '账号代号由插件管理。旧版备份需沿用原代号。'
+      : '原代号只读。恢复旧版代号请在本机运行 Authorize.cmd。',
+  )
+  let request: any = {},
+    status: any = {},
+    page: Page
+  function paint(r: any) {
+    status = r
+    const current = request.current,
+      sid = request.sid
+    const bound = !!r.scope,
+      session = !!(current && sid)
+    const err = r.fault || r.queueError
+    const pending = bound ? r.pending + ' 项' : '—'
+    const label = r.fault
+      ? '连接异常'
+      : r.queueError
+        ? '待核对'
+        : bound
+          ? (r.enabled ? '已启用' : '已关闭') + ' · 待传 ' + r.pending
+          : !r.permission
+            ? '未授权'
+            : r.unbound
+              ? '待确认'
+              : '未识别'
+    text('summary', label)
+    el('summary').classList.toggle('alert', !!err || !!r.unbound)
+    text('accountTitle', current ? (page.data?.manual ? '本次核对' : '登录账号') : '上次备份账号')
+    text('account', request.label || r.label || (r.fault ? '暂不可用' : current ? '未识别' : '尚未关联'))
+    text('pending', pending)
+    text('profile', r.profile || (bound ? '自动 · ' + r.scope.slice(0, 10) : '—'))
+    show('session', session)
+    const phase = page.data?.sid === sid && page.data?.phase !== '等待首次确认' ? page.data?.phase : ''
+    text(
+      'state',
+      r.fault
+        ? '待核对'
+        : !bound
+          ? '等待账号确认'
+          : r.off
+            ? '当前会话已暂停'
+            : r.waiting
+              ? '已暂存，等待同步'
+              : phase ||
+                (r.last ? r.last.status + (r.last.n ? ' · ' + r.last.n + ' 轮' : '') : '等待核对'),
+    )
+    show('autoRow', bound)
+    show('conversationRow', bound && session && r.enabled)
+    input('auto').checked = !!r.enabled
+    input('conversation').checked = !r.off
+    show('grant', !r.permission && !r.fault)
+    const manual = r.permission && session && r.unknown && site === 'deepseek' && page.data
+    show('verify', manual)
+    const canBind = r.permission && r.unbound && current
+    show('previous', canBind && r.profile)
+    show('recover', canBind && site === GOOGLE && !r.profile)
+    show('first', canBind)
+    text('first', r.legacy || r.profile ? '作为新账号开启备份' : '开启此账号的自动备份')
+    show('actions', bound)
+    show('adopt', bound && r.unassigned && r.profile && current)
+    input('sync').disabled = !!r.syncing
+    text('sync', r.syncing ? '同步中…' : '立即同步')
+    text(
+      'hint',
+      err ||
+        (!r.permission
+          ? '首次使用请授权，再打开已登录的' + names[site] + ' 页面。'
+          : manual
+            ? '网页未提供唯一账号标识。请核对当前对话所属的登录邮箱或手机，仅本次打开有效。'
+            : r.unknown
+              ? current
+                ? !page.data
+                  ? '请刷新当前页面后重试。'
+                  : site === GOOGLE
+                    ? '请确认已登录唯一的 Google 账号。'
+                    : '请打开具体对话核对登录账号。'
+                : '请打开对应网站以识别账号。'
+              : r.unbound
+                ? r.profile
+                  ? '如属于原账号，请关联原备份。若登录了其他账号，请按新账号开启。'
+                  : r.legacy
+                    ? '存在旧版备份，请先核对原代号。'
+                    : '确认开启后将备份到当前授权的印象笔记。'
+                : r.unassigned
+                  ? '旧版暂存记录尚未全部核对，已保留在本机。'
+                  : current && !sid
+                    ? '尚未识别到具体会话。'
+                    : ''),
+    )
   }
-  report('')
-  await chrome.runtime.sendMessage({ op: 'enable', on })
-  await refresh()
-}
-el('google').onchange = async () => {
-  const on = el('google').checked
-  try {
-    let account = ''
-    if (on) {
-      if (!(await chrome.permissions.request({ origins: ['https://www.google.com/*'] })))
-        throw Error('未授权 Google 站点')
-      const [current] = await chrome.tabs.query({ active: true, currentWindow: true })
-      if (!current.id || !isMode(current.url || ''))
-        throw Error('请从已登录的 Google AI Mode 页面打开扩展')
-      const [{ result }] = await chrome.scripting.executeScript({
-        target: { tabId: current.id },
-        func: () => {
-          const labels = Array.from(
-            document.querySelectorAll('[aria-label*="@"]'),
-            (el) => el.getAttribute('aria-label') || '',
-          ).filter((t) => /Google (Account|账号|帐号|帳戶|账户)/i.test(t))
-          const email = labels
-            .map((l) => l.match(/[^\s()<>]+@[^\s()<>]+\.[a-z]+/i)?.[0].toLowerCase())
-            .filter(Boolean)
-          return new Set(email).size === 1 ? email[0] : undefined
-        },
+  async function act(op: string, params: any = {}) {
+    if (busy || !page) return
+    busy = true
+    epoch++
+    text('report', '')
+    try {
+      if (op === 'grant') {
+        if (!(await chrome.permissions.request({ origins: [origins[site]] }))) throw Error('站点未授权')
+        const result = await send({ op: 'register', site })
+        if (result.fault) throw Error(result.fault)
+        return
+      }
+      const now = await readPage()
+      if (page.key !== now.key) throw Error('页面或登录账号已变化，请重新确认')
+      if (op === 'verify') {
+        const address = input('mail').value.trim().toLowerCase()
+        input('mail').value = ''
+        const phone = /^\+?\d{7,15}$/.test(address)
+        if (!phone && !/^[^\s@*•…]+@[\w.-]+\.[a-z]+$/i.test(address))
+          throw Error('请核对完整邮箱或手机号')
+        const login = {
+          account: await fingerprint((phone ? 'deepseek:phone:' : 'deepseek:email:') + address),
+          label: phone ? '•••• ' + address.slice(-4) : address[0] + '•••@' + address.split('@')[1],
+        }
+        if (!now.tabId || !(await chrome.tabs.sendMessage(now.tabId, { op, sid: now.sid, login })))
+          throw Error('请重新打开对话')
+        return
+      }
+      if (
+        op === 'enable' &&
+        !status.scope &&
+        !confirm(
+          params.choice === 'legacy'
+            ? '确认当前登录账号对应旧备份 ' +
+                (status.profile || params.legacyProfile) +
+                '，并继续使用原笔记？'
+            : '确认开启此账号的独立备份？已有备份请先关联原代号。',
+        )
+      )
+        return
+      if (op === 'zip') {
+        if (
+          !confirm('请核对导出包属于 ' + names[site] + ' 的 ' + status.label + '。确认选择 ZIP 文件？')
+        )
+          return
+        op = site === GOOGLE ? 'takeout' : 'import'
+        text('report', '请在系统对话框中选择文件…')
+      }
+      const latest = await readPage()
+      if (latest.key !== page.key) throw Error('页面已变化，请重新核对账号')
+      const r = await send({
+        ...request,
+        op,
+        scope: status.scope,
+        owner: status.owner,
+        revision: status.revision || 0,
+        account: status.account,
+        ...params,
       })
-      if (!result) throw Error('请先确认已登录 Google 账号')
-      account = await fingerprint(result)
-      google = true
-      tab = current.id
-      sid = await identify([thread(current.url || '') || ''])
+      if (r.fault) throw Error(r.fault)
+      if (r.stats) {
+        const s = r.stats
+        text(
+          'report',
+          s.cancelled
+            ? '已取消'
+            : '已入队 ' +
+                s.queued +
+                '，跳过 ' +
+                s.skipped +
+                '，未导入 ' +
+                (s.failed ?? s.cards - s.eligible) +
+                (s.missing ? '，缺少原件 ' + s.missing : ''),
+        )
+      }
+      if (
+        request.current &&
+        request.sid &&
+        page.tabId &&
+        ['pause', 'enable', 'retry'].includes(op) &&
+        !params.off
+      )
+        await chrome.tabs.sendMessage(page.tabId, { op: 'rescan' }).catch(() => {})
+    } catch (e: any) {
+      text('report', e.message)
+    } finally {
+      busy = false
+      await refresh()
     }
-    const response = await chrome.runtime.sendMessage({
-      op: 'enable',
-      site: GOOGLE,
-      on,
-      profile: el('profile').value.trim(),
-      account,
-    })
-    if (response.fault) throw Error(response.fault)
-    report('')
-  } catch (e: any) {
-    el('google').checked = !on
-    report(e.message)
   }
-  await refresh()
+  el('grant').onclick = () => void act('grant')
+  el('adopt').onclick = () => {
+    if (confirm('请核对当前账号与原代号，确认这台浏览器旧版暂存的 DeepSeek 任务都属于该账号？'))
+      void act('adopt')
+  }
+  el('first').onclick = () => void act('enable', { on: true, choice: 'new' })
+  el('previous').onclick = () => void act('enable', { on: true, choice: 'legacy' })
+  el('recover').onsubmit = (e) => {
+    e.preventDefault()
+    void act('enable', { on: true, choice: 'legacy', legacyProfile: input('alias').value.trim() })
+  }
+  el('verify').onsubmit = (e) => {
+    e.preventDefault()
+    void act('verify')
+  }
+  el('auto').onchange = () => void act('enable', { on: input('auto').checked })
+  el('conversation').onchange = () => void act('pause', { off: !input('conversation').checked })
+  el('sync').onclick = () => void act('retry')
+  el('zip').onclick = () => void act('zip')
+  return {
+    site,
+    card,
+    async update(p: Page, reset: boolean, i: number) {
+      const current = site === p.site
+      if (reset) {
+        card.open = current
+        card.classList.toggle('active', current)
+        show('current', current)
+        text('report', '')
+        input('alias').value = input('mail').value = ''
+        text('summary', '正在核对…')
+        card.querySelector<HTMLElement>('.inside')!.hidden = true
+      }
+      const m = { site, op: 'status', current, ...(current ? { sid: p.sid, ...p.data?.identity } : {}) }
+      const r = await send(m).catch(() => ({ fault: '接收程序未连接' }))
+      if (i !== epoch) return
+      request = m
+      page = p
+      paint(r)
+      card.querySelector<HTMLElement>('.inside')!.hidden = false
+    },
+  }
 }
-el('session').onchange = async () => {
-  await refresh('pause', { off: !el('session').checked })
-  if (tab && el('session').checked) await chrome.tabs.sendMessage(tab, { op: 'rescan' }).catch(() => {})
-}
-el('sync').onclick = async () => {
-  if (tab && sid && el(google ? 'google' : 'enabled').checked)
-    await chrome.tabs.sendMessage(tab, { op: 'rescan' }).catch(() => report('请刷新对话页面'))
-  await refresh('retry')
-}
-el('takeout').onclick = async () => {
-  block = true
-  report('请在系统对话框中选择 Google Takeout ZIP，并核对预览。')
+const cards = [makeCard('deepseek'), makeCard(GOOGLE)]
+async function refresh() {
+  if (refreshing || busy) return
+  refreshing = true
   try {
-    const r = await chrome.runtime.sendMessage({
-      site: GOOGLE,
-      op: 'takeout',
-      profile: el('profile').value,
-    })
-    const s = r.stats
-    report(
-      r.fault ||
-        (s?.cancelled
-          ? '已取消'
-          : s
-            ? '已入队 ' + s.queued + '，已处理 ' + s.skipped + '，未导入 ' + (s.cards - s.eligible)
-            : '请升级本机接收端'),
-    )
+    const i = ++epoch
+    const page = await readPage()
+    const reset = page.key !== pageKey
+    pageKey = page.key
+    if (reset) {
+      host.prepend((cards.find((c) => c.site === page.site) || cards[0]).card)
+      $('context').textContent = page.site
+        ? ''
+        : page.readable
+          ? '当前页面不支持对话采集，可在下方管理备份。'
+          : '暂时无法识别当前页面，可在下方管理备份。'
+    }
+    await Promise.all(cards.map((c) => c.update(page, reset, i)))
   } finally {
-    block = false
+    refreshing = false
   }
 }
-el('import').onclick = async () => {
-  if (!confirm('选择 ZIP 后，会将其中所有会话的当前分支和可获取附件加入印象笔记同步队列。继续吗？'))
-    return
-  block = true
-  report('请在系统对话框中选择 ZIP…')
-  try {
-    const r = await chrome.runtime.sendMessage({ op: 'import' }),
-      s = r.stats
-    report(
-      r.fault ||
-        (s?.cancelled
-          ? '已取消'
-          : '已入队 ' +
-            s.queued +
-            '，跳过 ' +
-            s.skipped +
-            '，解析失败 ' +
-            s.failed +
-            '，缺少原件 ' +
-            s.missing),
-    )
-  } finally {
-    block = false
-  }
-}
-async function init() {
-  const [t] = await chrome.tabs.query({ active: true, currentWindow: true })
-  tab = t?.id
-  sid = t?.url?.match(/^https:\/\/chat\.deepseek\.com\/a\/chat\/s\/([\w-]+)/)?.[1]
-  google = isMode(t?.url || '')
-  if (google) sid = await identify([thread(t?.url || '') || ''])
-  await refresh()
-  setInterval(() => {
-    if (!block) void refresh()
-  }, 3500)
-}
-void init()
+void refresh()
+setInterval(refresh, 3500)

@@ -1,88 +1,209 @@
+* {
+  box-sizing: border-box;
+}
 body {
   margin: 0;
-  min-width: 348px;
-  background: #f5f7f5;
-  color: #172d29;
+  min-width: 374px;
+  background: #f3f6f4;
+  color: #18332e;
   font:
-    14px/1.6 'Microsoft YaHei UI',
+    14px/1.55 'Microsoft YaHei UI',
     sans-serif;
 }
 main {
-  max-width: 420px;
+  max-width: 440px;
   margin: auto;
-  padding: 20px;
+  padding: 16px;
 }
 header,
-footer,
-label {
+summary,
+.line,
+label,
+footer {
   display: flex;
   align-items: center;
-  gap: 10px;
-}
-header span,
-small,
-details,
-#meta {
-  color: #526d65;
-  font-size: 12px;
-}
-header span,
-input {
-  margin-left: auto;
+  gap: 8px;
 }
 h1 {
   font-size: 17px;
+  margin: 0;
 }
-section {
-  margin: 12px 0;
-  padding: 18px;
-  background: #e0eee7;
-  border-radius: 14px;
-}
-h2 {
-  font-size: 21px;
-  margin: 4px 0;
-}
-label {
-  padding: 12px 0;
-  border-bottom: 1px solid #dfe6e0;
-}
+header small,
+.card > summary small,
+.line b,
+code,
 input {
-  accent-color: #125c49;
-  width: 18px;
-  height: 18px;
+  margin-left: auto;
 }
-footer {
-  margin-top: 17px;
-}
-button {
-  cursor: pointer;
-  flex: 1;
-  border: 1px solid #b6cac1;
-  font: inherit;
-  background: white;
-  color: #195347;
-  border-radius: 9px;
-  padding: 9px 0;
-}
-button:first-child {
-  background: #155849;
-  color: white;
-}
-button:hover {
-  filter: brightness(0.94);
-}
-button:disabled {
-  opacity: 0.45;
-}
-#report {
-  color: #894509;
+small,
+code,
+.about,
+.extra,
+#context,
+p {
   font-size: 12px;
+  color: #526b65;
+}
+p {
+  margin: 8px 0;
   overflow-wrap: anywhere;
+}
+p:empty,
+[hidden] {
+  display: none !important;
+}
+#context {
+  padding: 9px 12px;
+  background: #e7efeb;
+  border-radius: 10px;
+  margin-top: 14px;
+}
+.card {
+  background: white;
+  border: 1px solid #d8e4dc;
+  border-radius: 14px;
+  margin-top: 12px;
+  overflow: hidden;
+}
+.card.active {
+  border-color: #93bfad;
 }
 summary {
   cursor: pointer;
+  list-style: none;
+  padding: 13px;
 }
-[hidden] {
+summary::-webkit-details-marker {
   display: none;
+}
+summary::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  transform: rotate(45deg);
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  margin: -3px 2px 0 4px;
+}
+details[open] > summary::after {
+  transform: rotate(225deg);
+  margin-top: 3px;
+}
+.tag {
+  font-size: 11px;
+  padding: 1px 5px;
+  background: #dcf0e6;
+  border-radius: 5px;
+  color: #105f4a;
+}
+.card > summary small {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.inside {
+  padding: 0 14px 5px;
+}
+section {
+  background: #e2f1e9;
+  border-radius: 10px;
+  padding: 10px 13px;
+  margin-bottom: 4px;
+}
+strong {
+  display: block;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.line,
+label {
+  padding: 8px 0;
+  border-bottom: 1px solid #eff3f0;
+  font-size: 13px;
+}
+.line b {
+  font-size: 12px;
+  font-weight: 500;
+  max-width: 205px;
+  overflow-wrap: anywhere;
+}
+input {
+  accent-color: #15634f;
+  max-width: 176px;
+  padding: 4px;
+  border: 1px solid #c6d6cf;
+  border-radius: 6px;
+}
+input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+}
+input[role='switch'] {
+  appearance: none;
+  width: 34px;
+  height: 20px;
+  background: #9cafa8;
+  border: 0;
+  border-radius: 20px;
+  padding: 3px;
+  cursor: pointer;
+}
+input[role='switch']::before {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 100%;
+  background: white;
+}
+input[role='switch']:checked {
+  background: #16624e;
+}
+input[role='switch']:checked::before {
+  margin-left: 14px;
+}
+button {
+  background: #155849;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 9px 5px;
+  border: 1px solid #155849;
+  border-radius: 9px;
+  width: 100%;
+  cursor: pointer;
+  margin-top: 10px;
+}
+footer button + button,
+[data-id='previous'] {
+  background: white;
+  color: #155849;
+  border-color: #b5cdc4;
+}
+button:hover {
+  filter: brightness(0.95);
+}
+:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+[role='status'],
+.note,
+.alert {
+  color: #8a4b0e;
+}
+.about > summary,
+.extra > summary {
+  padding: 10px 0;
+  justify-content: space-between;
+}
+.about {
+  margin: 3px 4px;
+}
+.extra {
+  margin-top: 2px;
+}
+code {
+  overflow-wrap: anywhere;
+  max-width: 190px;
 }

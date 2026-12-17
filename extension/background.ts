@@ -1,30 +1,109 @@
 import { HOST, check } from '../contracts/model.ts'
-import { GOOGLE, identify, thread } from './sites/google-ai-mode/identity.ts'
-const sites = [
-  { id: 'deepseek', origin: 'https://chat.deepseek.com/*', script: 'deepseek.js' },
-  { id: GOOGLE, origin: 'https://www.google.com/*', script: 'google-ai-mode.js' },
-]
+import { GOOGLE, isMode } from './sites/google-ai-mode/identity.ts'
+import { context, origins, type Site } from './identity.ts'
 const local = chrome.storage.local
-local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
-type Route = { site: string; profile: string; scope: string; account: string }
-async function config() {
-  return (await local.get('googleConfig')).googleConfig as
-    | (Route & { account: string; on: boolean })
-    | undefined
+void local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
+type Route = { site: Site; scope: string; account: string; owner: string }
+type Binding = Route & { on: boolean; revision: number; profile: string; label: string; checked: number }
+const sites = (Object.keys(origins) as Site[]).map((id) => ({
+  id,
+  origin: origins[id],
+  script: id + '.js',
+}))
+const allowed = (site: (typeof sites)[number]) => chrome.permissions.contains({ origins: [site.origin] })
+const routeOf = ({ site, scope, account, owner }: Route): Route => ({ site, scope, account, owner })
+async function get<T = any>(key: string): Promise<T | undefined> {
+  return (await local.get(key))[key] as T | undefined
 }
-const routeOf = (c: Route): Route => ({
-  site: GOOGLE,
-  profile: c.profile,
-  scope: c.scope,
-  account: c.account,
-})
-async function allowed(site = sites[0]) {
-  if (site.id === GOOGLE)
-    return !!(await config())?.on && (await chrome.permissions.contains({ origins: [site.origin] }))
-  return (
-    !!(await local.get('enabled')).enabled &&
-    (await chrome.permissions.contains({ origins: [sites[0].origin] }))
-  )
+const valid = (s: any): s is string => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s)
+const index = (owner: string, site: Site, account: string) => ['binding', owner, site, account].join(':')
+const faultKey = (r: Route) => 'error:' + r.scope
+const offKey = (r: Route, sid: string) => 'off:' + r.scope + ':' + sid
+const bufferedKey = (r: Route) => 'pending:' + r.scope + ':'
+const waiting = (r: Route) =>
+  local.getKeys().then((keys) => keys.filter((k) => k.startsWith(bufferedKey(r))))
+const unconfirmed = new Map<string, { until: number; result: any }>()
+const active = new Map<string, Promise<any>>()
+async function machine(site: Site) {
+  const info = await rpc({ op: 'who', site })
+  if (info.protocol !== 2 || !valid(info.owner)) throw Error('请升级本机接收程序至 0.4.0')
+  return info
+}
+async function findBinding(site: Site, account: string, label = '', update?: any) {
+  const info = await machine(site)
+  const key = index(info.owner, site, account)
+  const current = await get<Binding>(key)
+  const prior = unconfirmed.get(key)
+  if (!update && !current && prior && prior.until > Date.now()) return prior.result
+  unconfirmed.delete(key)
+  if (!update && active.has(key)) return active.get(key)!
+  if (!update && current && Date.now() - current.checked < 60000 && Date.now() >= current.checked)
+    return { binding: current }
+  const previous = active.get(key)
+  if (previous) await previous.catch(() => {})
+  const lookup = (async () => {
+    const old = site === GOOGLE ? await get('googleConfig') : undefined
+    const legacyProfile = old?.account === account ? old.profile : undefined
+    if (update && update.expectedOwner !== info.owner) throw Error('授权已变化，请重新确认')
+    const reply = await rpc({
+      op: update ? 'bind' : 'lookup',
+      site,
+      account,
+      owner: info.owner,
+      legacyProfile,
+      ...update,
+    })
+    if (!reply.binding) {
+      if (current) throw Error('云端账号绑定缺失，请核对原备份')
+      const result = { legacy: reply.legacy, profile: reply.profile, owner: info.owner, account, label }
+      unconfirmed.set(key, { until: Date.now() + 30000, result })
+      return result
+    }
+    if (current && (current.scope !== reply.binding.scope || current.revision > reply.binding.revision))
+      throw Error('云端账号信息已变更，请核对')
+    const binding: Binding = {
+      ...reply.binding,
+      profile: reply.profile || '',
+      owner: info.owner,
+      account,
+      site,
+      label: label || current?.label || '已绑定账号',
+      checked: Date.now(),
+    }
+    await local.set({ [key]: binding, configured: true })
+    await migrate(binding, false)
+    return { binding }
+  })()
+  active.set(key, lookup)
+  try {
+    return await lookup
+  } finally {
+    if (active.get(key) === lookup) active.delete(key)
+  }
+}
+// A v0.3 DeepSeek packet has no account. Do not infer ownership from the active tab.
+async function migrate(b: Binding, confirmed: boolean) {
+  if (b.site === 'deepseek' && !confirmed && !b.profile) return
+  const keys = await local.getKeys()
+  for (const key of keys.filter((k) => k.startsWith('out:'))) {
+    const p = await get(key)
+    if (!p || p.snapshot?.site !== b.site) continue
+    if (
+      b.site === GOOGLE
+        ? p.route?.scope !== b.scope || p.route?.account !== b.account
+        : !confirmed || p.route
+    )
+      continue
+    const rid = key.slice(4)
+    await local.set({ [bufferedKey(b) + rid]: { ...p, route: routeOf(b) } })
+    await local.remove(key)
+  }
+  if (b.site === 'deepseek' && b.profile) {
+    for (const key of keys.filter((k) => /^off:[\w-]+$/.test(k))) {
+      await local.set({ [offKey(b, key.slice(4))]: !!(await get(key)) })
+      await local.remove(key)
+    }
+  }
 }
 let registration = Promise.resolve()
 function register() {
@@ -41,7 +120,7 @@ async function updateRegistration() {
           { id: site.id, matches: [site.origin], js: [site.script], runAt: 'document_idle' },
         ])
       for (const tab of await chrome.tabs.query({ url: site.origin }))
-        if (tab.id && (site.id !== GOOGLE || !!thread(tab.url || '') || tab.active))
+        if (tab.id && (site.id !== GOOGLE || isMode(tab.url || '') || tab.active))
           await chrome.scripting
             .executeScript({ target: { tabId: tab.id }, files: [site.script] })
             .catch(() => {})
@@ -88,7 +167,7 @@ function rpc(m: any): Promise<any> {
         )
         p.onMessage.addListener(reply)
         p.onDisconnect.addListener(failed)
-        p.postMessage({ v: 1, ...m })
+        p.postMessage({ v: 2, ...m })
       }),
   )
   pipe = job.catch(() => {
@@ -103,224 +182,234 @@ function b64(bytes: Uint8Array) {
     str += String.fromCharCode(...bytes.subarray(i, i + 16384))
   return btoa(str)
 }
-async function dispatch(key: string) {
-  const packet = (await local.get(key))[key] as { chunks?: string[]; blobs?: unknown }
-  if (!packet) return
-  const route = (packet as any).route
-  if (route) {
-    if (!route.account) {
-      const current = await config()
-      if (current?.scope !== route.scope || !current) throw Error('请核对原账号待传任务')
-      route.account = current.account
-    }
-    const st = await rpc({ op: 'status', ...route })
-    if (!st.google || st.scope !== route.scope) throw Error('Google 接收端版本或账号不匹配')
-    delete (packet as any).route
-  }
-  const t = key.slice(4)
+async function transmit(route: Route, packet: any, t: string, inspect = false) {
   const chunks: string[] = packet.chunks || []
-  if (chunks.length) {
+  if (chunks.length && !inspect) {
     const parts = await local.get(chunks)
     if (!chunks.every((k) => typeof parts[k] === 'string')) throw Error('附件分块不完整，待重新采集')
     packet.blobs = JSON.parse(chunks.map((k) => parts[k]).join(''))
-    delete packet.chunks
   }
-  const bytes = new TextEncoder().encode(JSON.stringify(packet))
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({ snapshot: packet.snapshot, blobs: inspect ? {} : packet.blobs }),
+  )
   const sha = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (v) =>
     v.toString(16).padStart(2, '0'),
   ).join('')
   let i = 0
   for (let n = 0; n < bytes.length; n += 240000)
-    await rpc({ ...route, op: 'part', t, i: i++, data: b64(bytes.subarray(n, n + 240000)) })
-  await rpc({ ...route, op: 'commit', t, total: i, sha })
-  await local.remove([key, ...chunks])
+    await rpc({
+      ...route,
+      op: inspect ? 'inspectPart' : 'part',
+      t,
+      i: i++,
+      data: b64(bytes.subarray(n, n + 240000)),
+    })
+  return rpc({ ...route, op: inspect ? 'inspect' : 'commit', t, total: i, sha })
 }
-let working = false,
-  again = false
-async function drain() {
-  if (working) {
-    again = true
-    return
-  }
-  working = true
-  try {
-    do {
-      again = false
-      const keys = (await local.getKeys()).filter((k) => k.startsWith('out:'))
-      let fault = ''
-      for (const k of keys)
+const drains = new Map<string, Promise<void>>()
+function drain(b: Route, retry = false) {
+  const route = routeOf(b),
+    scope = b.scope
+  const task = (drains.get(scope) || Promise.resolve()).then(async () => {
+    let fault = ''
+    try {
+      for (const key of await waiting(b)) {
+        const packet = await get(key)
+        if (!packet) continue
         try {
-          await dispatch(k)
+          if (!packet.route || Object.entries(route).some(([k, v]) => packet.route[k] !== v))
+            throw Error('原账号待传数据需要核对')
+          await transmit(route, packet, key.slice(bufferedKey(b).length))
+          await local.remove([key, ...(packet.chunks || [])])
         } catch (e: any) {
           fault = e.message
         }
-      let status = await rpc({ op: 'tick' })
-      for (let n = 1; n < 10 && status.pending && !status.error; n++) status = await rpc({ op: 'tick' })
-      const c = await config()
-      if (c && status.google) {
-        const route = routeOf(c)
-        let g = await rpc({ ...route, op: 'tick' })
-        for (let n = 1; n < 10 && g.pending && !g.error; n++) g = await rpc({ ...route, op: 'tick' })
-        status.pending += g.pending
-        status.error ||= g.error
       }
-      if (fault) throw Error(fault)
-      await local.remove('fault')
-      await chrome.action.setBadgeText({
-        text: status.error ? '!' : status.pending ? String(status.pending) : '',
-      })
-    } while (again)
-  } catch (e: any) {
-    await local.set({ fault: e.message })
-    await chrome.action.setBadgeText({ text: '!' })
-  } finally {
-    working = false
+      if (retry) await rpc({ ...route, op: 'retry' })
+      let status = await rpc({ ...route, op: 'status' })
+      const budget = retry ? status.pending : 10
+      for (let i = 0; i < budget && status.pending; i++) {
+        status = await rpc({ ...route, op: 'tick' })
+        if (!status.processed) break
+      }
+      await local.set({ ['count:' + scope]: status.pending + (await waiting(b)).length })
+      fault ||= status.queueError || ''
+    } catch (e: any) {
+      fault = e.message
+    }
+    await local.set({ [faultKey(b)]: fault })
+    await badge()
+  })
+  drains.set(scope, task)
+  void task.finally(() => {
+    if (drains.get(scope) === task) drains.delete(scope)
+  })
+  return task
+}
+async function badge() {
+  const keys = (await local.getKeys()).filter((k) => /^(count:|error:)/.test(k))
+  const stats = await local.get(keys)
+  const count = keys.reduce((n, k) => n + (k.startsWith('count:') ? Number(stats[k] || 0) : 0), 0)
+  const fault = keys.some((k) => k.startsWith('error:') && stats[k])
+  await chrome.action.setBadgeText({ text: fault ? '!' : count ? String(count) : '' })
+}
+async function automatic() {
+  const keys = (await local.getKeys()).filter((k) => k.startsWith('binding:'))
+  if (!keys.length) return
+  const { owner } = await machine('deepseek')
+  const bindings = await local.get(keys)
+  for (const b of Object.values(bindings) as Binding[]) {
+    if (b.owner === owner && !drains.has(b.scope)) void drain(b)
   }
 }
 function start() {
   chrome.alarms.create('retry', { periodInMinutes: 1 })
   void register()
-  void local.get('configured').then((v) => {
-    if (v.configured) void drain()
-  })
+  void automatic().catch(() => chrome.action.setBadgeText({ text: '!' }))
 }
 chrome.runtime.onInstalled.addListener(start)
 chrome.runtime.onStartup.addListener(start)
 chrome.permissions.onRemoved.addListener(() => void register())
-chrome.alarms.onAlarm.addListener(async () => {
-  if ((await local.get('configured')).configured) void drain()
-})
-async function handle(m: any, sender: chrome.runtime.MessageSender) {
-  if (sender.url?.startsWith('https://www.google.com/')) {
-    const current = sender.tab?.url || ''
-    const id = thread(current)
-    const c = await config()
-    if (sender.frameId !== 0 || !id || !c?.on || !(await allowed(sites[1]))) return { enabled: false }
-    if (!m.account || m.account !== c.account)
-      return { enabled: false, phase: '请核对 Google 账号后重新启用' }
-    const sid = await identify([id])
-    if (!sid || m.sid !== sid) throw Error('Google 会话已切换')
-    const key = 'off:' + c.scope + ':' + sid
-    if ((await local.get(key))[key]) return { enabled: false, phase: '采集已暂停' }
-    if (m.op === 'capture') {
-      const s = check(m.snapshot)
-      if (s.site !== GOOGLE || s.sid !== sid || s.source !== 'web') throw Error('Google 会话不匹配')
-      await local.set({
-        ['out:' + crypto.randomUUID()]: { snapshot: s, route: routeOf(c) },
-        configured: true,
-      })
-      void drain()
-    }
+chrome.permissions.onAdded.addListener(() => void register())
+chrome.alarms.onAlarm.addListener(
+  () => void automatic().catch(() => chrome.action.setBadgeText({ text: '!' })),
+)
+async function fromPage(m: any, sender: chrome.runtime.MessageSender) {
+  const { site, sid } = await context(sender.tab?.url)
+  if (
+    !site ||
+    !sid ||
+    sender.frameId !== 0 ||
+    !sender.url?.startsWith(origins[site].slice(0, -1)) ||
+    !(await chrome.permissions.contains({ origins: [origins[site]] }))
+  )
+    return { enabled: false }
+  if (sid !== m.sid) throw Error('会话已切换')
+  if (!valid(m.account)) return { enabled: false, phase: '请先核对登录账号' }
+  const { binding: b } = await findBinding(site, m.account, m.label)
+  if (!b) return { enabled: false, phase: '等待首次确认' }
+  if (m.op === 'enabled' && sender.tab?.active)
+    await local.set({ ['last:' + b.owner + ':' + site]: m.account })
+  const off = await get(offKey(b, sid))
+  if (off) return { enabled: false, phase: '当前会话已暂停' }
+  const inspect = !b.on
+  if (m.op === 'enabled') return { enabled: true, inspect, scope: b.scope }
+  if (m.op === 'blob') {
+    if (
+      inspect ||
+      m.scope !== b.scope ||
+      typeof m.data !== 'string' ||
+      m.data.length > 2000000 ||
+      !/^piece:[a-f0-9-]{36}:\d{1,3}$/.test(m.key)
+    )
+      throw Error('无效附件分块')
+    await local.set({ [m.key]: m.data })
     return { enabled: true }
   }
-  if (sender.url?.startsWith('https://chat.deepseek.com/')) {
-    // Chromium keeps sender.url at the original document URL across pushState.
-    // Only trust a top-level DeepSeek sender and the browser's current tab URL.
-    if (sender.frameId !== 0 || !(await allowed())) return { enabled: false }
-    const current = sender.tab?.url
-    const sid = current?.match(/^https:\/\/chat\.deepseek\.com\/a\/chat\/s\/([\w-]+)(?:[/?#]|$)/)?.[1]
-    if (!sid || (m.op === 'capture' ? m.snapshot?.sid : m.sid) !== sid) throw Error('会话已切换')
-    if ((await local.get('off:' + sid))['off:' + sid]) return { enabled: false }
-    if (m.op === 'blob') {
-      if (
-        typeof m.data !== 'string' ||
-        m.data.length > 2000000 ||
-        !/^piece:[a-f0-9-]{36}:\d{1,3}$/.test(m.key)
-      )
-        throw Error('无效附件分块')
-      await local.set({ [m.key]: m.data })
-    }
-    if (m.op === 'capture') {
-      const s = check(m.snapshot)
-      if (s.site !== 'deepseek' || s.sid !== sid || s.source !== 'web') throw Error('会话已切换')
-      if (m.chunks?.some((k: string) => !/^piece:[a-f0-9-]{36}:\d{1,3}$/.test(k)))
-        throw Error('无效分块')
-      await local.set({
-        ['out:' + crypto.randomUUID()]: { snapshot: s, blobs: m.blobs || {}, chunks: m.chunks || [] },
-        configured: true,
-      })
-      void drain()
-    }
-    return { enabled: true }
+  if (m.op !== 'capture' || m.scope !== b.scope || m.inspect !== inspect) throw Error('备份设置已变化')
+  const s = check(m.snapshot)
+  if (s.site !== site || s.sid !== sid || s.source !== 'web') throw Error('会话与当前页不匹配')
+  const route = routeOf(b)
+  const key = 'inspection:' + b.scope + ':' + sid
+  if (inspect) {
+    const result = await transmit(route, { snapshot: s }, crypto.randomUUID(), true)
+    await chrome.storage.session.set({ [key]: result.inspection })
+  } else {
+    if (m.chunks?.some((k: string) => !/^piece:[a-f0-9-]{36}:\d{1,3}$/.test(k))) throw Error('无效分块')
+    await chrome.storage.session.remove(key)
+    await local.set({
+      [bufferedKey(b) + crypto.randomUUID()]: {
+        snapshot: s,
+        route,
+        blobs: m.blobs || {},
+        chunks: m.chunks || [],
+      },
+    })
+    void drain(b)
   }
-  if (!sender.url?.startsWith(chrome.runtime.getURL('panel.html'))) throw Error('来源无效')
-  if (m.site === GOOGLE) {
-    let c = await config()
-    if (m.op === 'enable') {
-      if (m.on) {
-        if (!/^[a-f0-9]{64}$/.test(m.account || '') || !/^[\w-]{1,40}$/.test(m.profile || ''))
-          throw Error('请先打开已登录的 Google AI Mode，核对账号代号')
-        const r = await rpc({ op: 'status', site: GOOGLE, profile: m.profile, account: m.account })
-        if (!r.google || !r.scope) throw Error('请更新本机接收程序至 0.3.0')
-        if (c && c.account !== m.account && c.profile === m.profile)
-          throw Error('切换 Google 账号请使用不同代号')
-        if (c && c.scope !== r.scope) {
-          const prior = await rpc({ ...routeOf(c), op: 'status' })
-          if (prior.pending || (await local.getKeys()).some((k) => k.startsWith('out:')))
-            throw Error('请先同步旧账号的待传记录')
-        }
-        c = { on: true, site: GOOGLE, profile: m.profile, account: m.account, scope: r.scope }
-      } else if (c) c.on = false
-      if (c) await local.set({ googleConfig: c, configured: true })
-      await register()
-    }
-    if (!c) return { googleEnabled: false }
-    const route = routeOf(c)
-    if (m.op === 'takeout') {
-      if (!(await allowed(sites[1])) || m.profile !== c.profile)
-        throw Error('请先启用并核对 Google 账号代号')
-      const r = await rpc({ ...route, op: 'takeout' })
-      void drain()
-      return r
-    }
-    const key = 'off:' + c.scope + ':' + m.sid
-    if (m.op === 'pause' && m.sid) await local.set({ [key]: !!m.off })
-    if (m.op === 'retry') {
-      await rpc({ ...route, op: 'retry' })
-      void drain()
-    }
-    const g = await rpc({ ...route, op: 'status', sid: m.sid })
-    if (!g.google || g.scope !== c.scope) throw Error('Google 接收端版本或账号不匹配')
-    return {
-      ...g,
-      googleEnabled: await allowed(sites[1]),
-      profile: c.profile,
-      off: !!(await local.get(key))[key],
-      fault: (await local.get('fault')).fault,
-    }
-  }
-  if (m.op === 'enable') {
-    if (m.on) await rpc({ op: 'status' })
-    await local.set({ enabled: m.on, configured: true })
+  return { enabled: true }
+}
+async function hasUnassigned() {
+  for (const k of await local.getKeys())
+    if (k.startsWith('out:') && (await get(k))?.snapshot?.site === 'deepseek') return true
+  return false
+}
+async function panel(m: any) {
+  const site: Site = m.site
+  if (!Object.hasOwn(origins, site)) throw Error('未知平台')
+  if (m.op === 'register') {
     await register()
-  } else if (m.op === 'pause' && m.sid) await local.set({ ['off:' + m.sid]: m.off })
-  else if (m.op === 'import') {
-    await local.set({ configured: true })
-    const response = await rpc({ op: 'import' })
-    void drain()
-    return response
-  } else if (m.op === 'retry') {
-    await rpc({ op: 'retry' })
-    void drain()
+    return {}
   }
-  const enabled = await allowed()
-  const off = !!(await local.get('off:' + m.sid))['off:' + m.sid]
-  const buffered = (await local.getKeys()).filter((k) => k.startsWith('out:')).length
-  try {
-    return {
-      ...(await rpc({ op: 'status', sid: m.sid })),
-      enabled,
-      googleEnabled: await allowed(sites[1]),
-      profile: (await config())?.profile,
-      off,
-      buffered,
-      fault: (await local.get('fault')).fault,
-    }
-  } catch (e: any) {
-    return { enabled, off, buffered, fault: e.message }
+  const info = await machine(site)
+  const selector = 'last:' + info.owner + ':' + site
+  const account = m.current ? m.account : m.account || (await get(selector))
+  const canRead = await chrome.permissions.contains({ origins: [origins[site]] })
+  const common = { permission: canRead, owner: info.owner }
+  if (!canRead && m.current) return { ...common, unknown: true }
+  if (!valid(account)) {
+    const old = site === GOOGLE ? await get('googleConfig') : undefined
+    return { ...common, profile: old?.profile || info.profile, unknown: true }
+  }
+  if (m.op !== 'status' && m.owner !== info.owner) throw Error('印象笔记账号变化，请重新打开')
+  const result = await findBinding(
+    site,
+    account,
+    m.label,
+    m.op === 'enable'
+      ? {
+          on: m.on,
+          choice: m.choice,
+          scope: m.scope,
+          revision: m.revision,
+          expectedOwner: m.owner,
+          ...(site === GOOGLE && m.legacyProfile ? { legacyProfile: m.legacyProfile } : {}),
+        }
+      : undefined,
+  )
+  const b: Binding = result.binding
+  if (!b) return { ...common, ...result, unbound: true }
+  if (b.owner !== info.owner) throw Error('授权已变化，请重新确认')
+  if (m.current) await local.set({ [selector]: account })
+  if (!['status', 'enable'].includes(m.op) && b.scope !== m.scope) throw Error('账号已变化，请重新打开')
+  const route = routeOf(b)
+  const sid = m.current ? m.sid : undefined
+  if (m.op === 'adopt' && m.current && b.profile && site === 'deepseek') {
+    await migrate(b, true)
+    void drain(b)
+  }
+  if (m.op === 'pause' && sid) await local.set({ [offKey(b, sid)]: m.off })
+  if (m.op === 'retry') {
+    void drain(b, true)
+    return { started: true }
+  }
+  if (m.op === 'import' || m.op === 'takeout') {
+    if ((site === GOOGLE) !== (m.op === 'takeout')) throw Error('导入平台不匹配')
+    const r = await rpc({ ...route, op: m.op })
+    if (r.stats?.queued) void drain(b)
+    return r
+  }
+  const status = await rpc({ ...route, op: 'status', sid })
+  const unassigned = site === 'deepseek' && (await hasUnassigned())
+  const key = 'inspection:' + b.scope + ':' + sid
+  const readOnly = sid && !b.on ? (await chrome.storage.session.get(key))[key] : undefined
+  return {
+    ...common,
+    ...b,
+    enabled: b.on,
+    unassigned,
+    pending: status.pending + (await waiting(b)).length,
+    syncing: drains.has(b.scope),
+    off: sid && !!(await get(offKey(b, sid))),
+    last: sid ? (b.on ? status.last : readOnly) : undefined,
+    waiting: sid && status.waiting,
+    queueError: status.queueError || (await get(faultKey(b))),
   }
 }
-chrome.runtime.onMessage.addListener((m, s, send) => {
-  handle(m, s).then(send, (e) => send({ fault: e.message }))
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  const request = sender.url?.startsWith(chrome.runtime.getURL('panel.html'))
+    ? panel(m)
+    : fromPage(m, sender)
+  request.then(reply, (e: any) => reply({ fault: e.message }))
   return true
 })

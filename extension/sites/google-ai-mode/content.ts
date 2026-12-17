@@ -1,3 +1,4 @@
+import { login } from '../../identity.ts'
 import Turndown from 'turndown'
 import { cleanPrompt } from '../../../contracts/google.ts'
 import { gfm } from 'turndown-plugin-gfm'
@@ -82,14 +83,7 @@ function extract(root: HTMLElement) {
   return result
 }
 export async function currentAccount() {
-  const labels = Array.from(
-    document.querySelectorAll('[aria-label*="@"]'),
-    (el) => el.getAttribute('aria-label') || '',
-  ).filter((t) => /Google (Account|账号|帐号|帳戶|账户)/i.test(t))
-  const email = labels
-    .map((l) => l.match(/[^\s()<>]+@[^\s()<>]+\.[a-z]+/i)?.[0].toLowerCase())
-    .filter(Boolean)
-  if (new Set(email).size === 1 && email[0]) return fingerprint(email[0])
+  return (await login(GOOGLE))?.account
 }
 function install() {
   if ((window as any).__wcbGoogle) return
@@ -101,6 +95,8 @@ function install() {
     stableSince = 0,
     active = false,
     info = '',
+    previousAccount: string | undefined,
+    previousPrompt: HTMLElement | undefined,
     previousRoot: HTMLElement | undefined,
     previousId = '',
     previousBody = ''
@@ -122,8 +118,14 @@ function install() {
         sid = id
       }
       if (!id) return
-      const account = await currentAccount()
-      const access = await chrome.runtime.sendMessage({ op: 'enabled', sid, account })
+      const identity = await login(GOOGLE)
+      const account = identity?.account
+      const access = await chrome.runtime.sendMessage({
+        op: 'enabled',
+        sid,
+        account,
+        label: identity?.label,
+      })
       if (!access?.enabled) {
         last = ''
         phase = access?.phase || access?.fault || '采集已暂停'
@@ -134,6 +136,12 @@ function install() {
       const main = document.querySelector<HTMLElement>('main,[role=main]') || document.body
       const roots = outer(items(main, rootSelector))
       const areas = roots.length ? roots : [main]
+      const prompt = items(main, prompts)[0] || areas[0]
+      if (previousPrompt === prompt && previousAccount !== account) {
+        phase = '账号已切换，请等待页面更新或刷新'
+        pending = ''
+        return
+      }
       const identities = items(main, '[data-session-thread-id]').map(
         (e) => e.dataset.sessionThreadId || '',
       )
@@ -194,7 +202,20 @@ function install() {
         pending = ''
         return
       }
-      const key = id + body
+      previousAccount = account
+      previousPrompt = prompt
+      const key =
+        String(access.inspect) +
+        access.scope +
+        account +
+        ':' +
+        id +
+        body +
+        String(
+          !!main.querySelector(
+            '[data-partial=true],[aria-label="Load earlier messages"],[aria-label*="加载更早"]',
+          ),
+        )
       if (key === last) {
         pending = key
         phase = ''
@@ -219,7 +240,14 @@ function install() {
           '[data-partial=true],[aria-label="Load earlier messages"],[aria-label*="加载更早"]',
         ),
       }
-      const response = await chrome.runtime.sendMessage({ op: 'capture', account, sid: id, snapshot })
+      const response = await chrome.runtime.sendMessage({
+        op: 'capture',
+        account,
+        sid: id,
+        snapshot,
+        inspect: access.inspect,
+        scope: access.scope,
+      })
       if (response?.enabled) {
         last = key
         phase = ''
@@ -234,6 +262,10 @@ function install() {
     }
   }
   chrome.runtime.onMessage.addListener((m, _s, reply) => {
+    if (m.op === 'identity') {
+      void login(GOOGLE).then((identity) => reply({ identity, sid, phase }))
+      return true
+    }
     if (m.op === 'phase') reply({ sid, phase, info })
     if (m.op === 'rescan') {
       dirty = true

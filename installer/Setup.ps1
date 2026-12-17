@@ -43,9 +43,10 @@ if($Mode -eq 'Check'){
  exit $LASTEXITCODE
 }
 if(!(Test-Path -LiteralPath $manifest)){throw '请先安装'}
-Write-Host '请在每台电脑上为同一个 DeepSeek 账号填写相同代号。切换账号前务必同步完待处理队列。'
-$profile=Read-Host 'DeepSeek 账号代号，使用英文字母、数字、短横线或下划线（默认 personal）'
-if(!$profile){$profile='personal'}
+Write-Host '正常使用直接回车。只有需要恢复旧版备份时，才填写原来的代号。'
+$profile=Read-Host '旧版 DeepSeek 代号（默认自动识别）'
+$extra=@()
+if(!$profile){$profile='personal';$extra=@('--auto')}
 if($profile -notmatch '^[a-zA-Z0-9_-]{1,40}$'){throw '代号格式错误'}
 $existing=Join-Path $HOME '.config\yinxiang-skill\token'
 $secure=$null
@@ -59,7 +60,7 @@ if(!$secure){
 $pending=Join-Path $data 'pending.dpapi'
 try{
  [IO.File]::WriteAllText($pending,($secure|ConvertFrom-SecureString))
- & (Join-Path $bin node.exe) --no-warnings (Join-Path $bin main.cjs) --auth $profile
+ & (Join-Path $bin node.exe) --no-warnings (Join-Path $bin main.cjs) --auth $profile @extra
  if($LASTEXITCODE){throw '未能验证授权'}
  Write-Host '请重新加载扩展并打开自动备份。'
 }finally{if(Test-Path -LiteralPath $pending){Remove-Item -LiteralPath $pending -Force}}

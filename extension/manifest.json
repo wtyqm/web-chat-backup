@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "会话归档 · Web Chat Backup",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "将授权的 AI 网页对话同步至自己的印象笔记。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoQIxttIn9BF8z7ftVAhLu1qsAGwZxDCb3q4EIt3JL83I18CPueVi1EbV/9Meg4EiRgPG5S0cH7rfV3+u+OB5Kd8yNVNWxmra9eTzp+1HTH4ba4x19yBagl3sOY81R4g3eqpQxbqAGkXELqqhuNoMv1sK6UmdqTJ7NH3eNUUq3d/enSWa15LQZXPD13ArU1v90CqAHB0owgMbJ2Q+qgPC8WApimdL3qZ9s9W05N+WpPxMinCmTM0SR2710Ga0lsX7qxcVSRa1T+mG7Xjm4leaB/5TnfRnwVS13KVK2neYXBut+UkLDYiRkg+yNNDvS1R4KZ4k1LqHEfYN+m8ikMwZ/wIDAQAB",
-  "permissions": ["nativeMessaging", "storage", "scripting", "alarms", "unlimitedStorage"],
+  "permissions": ["activeTab", "nativeMessaging", "storage", "scripting", "alarms", "unlimitedStorage"],
   "optional_host_permissions": ["https://chat.deepseek.com/*", "https://www.google.com/*"],
   "background": {
     "service_worker": "background.js"
