@@ -4,7 +4,7 @@ import { hash, keyFor } from '../receiver/merge.ts'
 import { Queue } from '../receiver/storage.ts'
 import { target, stack, qa, legacy, indexTitle } from '../receiver/yinxiang/notebook.ts'
 import { Cloud } from '../receiver/yinxiang/cloud.ts'
-import { unpack } from '../receiver/yinxiang/format.ts'
+import { unpack, wrap } from '../receiver/yinxiang/format.ts'
 import type { Snapshot } from '../contracts/model.ts'
 class Fake {
   notes = new Map<string, any>()
@@ -323,7 +323,6 @@ test('Google batch CAS verifies full content, lost create and duplicate replay',
   assert.equal(result?.done.size, 1)
   assert.ok(result?.error)
   const root = api.notes.get(cloud.index)
-  const { wrap } = await import('../receiver/yinxiang/format.ts')
   const index = unpack(root.content)
   assert.ok(!index.entries[rows[3].key])
   index.entries[rows[2].key].time = 0
@@ -338,5 +337,246 @@ test('Google batch CAS verifies full content, lost create and duplicate replay',
     assert.equal((await cloud.sync(keyFor(q.scope, web), web, () => undefined)).guid, guid)
   }
   assert.equal(api.notes.size, 5)
+  q.db.close()
+})
+
+test('fresh account lookup and inspection never provision, pin or replace a missing destination', async () => {
+  const api = new Fake(),
+    q = new Queue(':memory:', hash('scope'))
+  const cloud = receiver(api, q),
+    id = hash('id'),
+    s = msg('answer'),
+    k = keyFor(q.scope, s)
+  api.books = []
+  assert.deepEqual(await cloud.account(id), { legacy: false })
+  assert.deepEqual(await cloud.inspect(k, s), { status: '未发现备份', n: 0 })
+  await assert.rejects(cloud.account(id, { scope: q.scope, revision: 1, on: true }))
+  await assert.rejects(cloud.account('invalid', { scope: q.scope, revision: 0, on: true }))
+  await assert.rejects(cloud.account(id, { scope: 'profile', revision: 0, on: true }))
+  assert.equal(api.books.length, 0)
+  api.books.push({ guid: '1', name: target })
+  assert.deepEqual(await cloud.account(id), { legacy: false })
+  assert.equal(api.notes.size, 0)
+  await api.createNote({ notebookGuid: '1', title: 'unrelated' })
+  await assert.rejects(cloud.account(id), /缺失/)
+  assert.equal((await cloud.inspect(k, s)).status, '待核对')
+  assert.equal(q.binding(), undefined)
+  api.notes.clear()
+  await new Cloud(api).sync(k, s, () => undefined)
+  assert.deepEqual(await cloud.account(id), { legacy: true })
+  assert.equal((await cloud.inspect(k, s)).status, '已同步')
+  assert.equal(q.binding(), undefined)
+  q.bind('1', '1')
+  api.books = []
+  await assert.rejects(cloud.account(id), /未找到/)
+  assert.equal((await cloud.inspect(k, s)).status, '待核对')
+  q.db.close()
+})
+
+test('registry v3 scopes are unique, stale writes lose and old users remain discoverable', async () => {
+  const api = new Fake(),
+    a = new Cloud(api),
+    b = new Cloud(api)
+  const one = hash('one'),
+    two = hash('two'),
+    scope = hash('scope'),
+    s = msg('old')
+  const k = keyFor(scope, s),
+    old = await a.sync(k, s, () => undefined)
+  await b.open()
+  const create = { scope, revision: 0, on: false }
+  const owners = await Promise.allSettled([a.account(one, create), b.account(two, create)])
+  assert.equal(owners.filter((x) => x.status === 'fulfilled').length, 1)
+  const [id, other] = owners[0].status === 'fulfilled' ? [one, two] : [two, one]
+  assert.deepEqual(await new Cloud(api).account(other), { legacy: true })
+  const before = { ...create, revision: 1 }
+  assert.deepEqual(await b.account(id), { binding: before, legacy: true })
+  await assert.rejects(a.account(id, { ...before, scope: hash('changed') }))
+  await assert.rejects(b.account(id, create))
+  const writers = await Promise.allSettled([
+    a.account(id, { ...before, on: true }),
+    b.account(id, before),
+  ])
+  assert.equal(writers.filter((x) => x.status === 'fulfilled').length, 1)
+  assert.equal((await a.account(id)).binding?.revision, 2)
+  assert.equal((await b.sync(k, s, () => undefined)).guid, old.guid)
+  const root = api.notes.get(a.index),
+    r = unpack(root.content)
+  assert.equal(r.version, 3)
+  assert.equal(r.entries[k].guid, old.guid)
+  assert.deepEqual(Object.keys(r.accounts[id]).sort(), ['on', 'revision', 'scope'])
+  root.content = wrap('index', { ...r, version: 1 })
+  await assert.rejects(b.sync(k, s, () => undefined))
+  r.accounts[other] = before
+  root.content = wrap('index', r)
+  await assert.rejects(new Cloud(api).account(id))
+})
+
+test('account writes verify readback and preserve independent concurrent registrations', async () => {
+  const api = new Fake(),
+    a = new Cloud(api),
+    b = new Cloud(api)
+  const first = { scope: hash('a'), revision: 0, on: true }
+  const second = { scope: hash('b'), revision: 0, on: false }
+  const x = hash('x'),
+    y = hash('y')
+  await a.open()
+  await Promise.all([a.account(x, first), b.account(y, second)])
+  assert.deepEqual(await b.account(x), { binding: { ...first, revision: 1 }, legacy: false })
+  assert.deepEqual(await a.account(y), { binding: { ...second, revision: 1 }, legacy: false })
+  api.updateNoteIfUsnMatches = async () => ({ updated: true })
+  await assert.rejects(a.account(y, { ...second, revision: 1, on: true }), /回读/)
+})
+
+test('new account provisions a private v3 index, and missing or replaced indexes fail closed', async () => {
+  const api = new Fake(),
+    id = hash('a'),
+    cloud = new Cloud(api)
+  api.books = []
+  const request = { scope: hash('legacy-profile'), revision: 0, on: true }
+  assert.deepEqual(await cloud.account(id, request), {
+    binding: { ...request, revision: 1 },
+    legacy: false,
+  })
+  assert.equal(api.books.length, 1)
+  assert.equal(api.notes.size, 1)
+  const root = api.notes.get('1')
+  const r = unpack(root.content)
+  assert.equal(r.version, 3)
+  assert.equal(JSON.stringify(r).includes('legacy-profile'), false)
+  api.books[0].published = true
+  await assert.rejects(cloud.account(id), /私有/)
+  api.books[0].published = false
+  api.notes.clear()
+  await assert.rejects(cloud.account(hash('b'), request), /缺失/)
+  assert.equal(api.notes.size, 0)
+  api.notes.set('2', { ...root, guid: '2' })
+  await assert.rejects(cloud.account(id), /核对/)
+  api.books = []
+  await assert.rejects(cloud.account(id), /未找到/)
+  await assert.rejects(cloud.account(hash('b'), request), /未找到/)
+  assert.equal(api.books.length, 0)
+})
+
+test('Google v2 account upgrade races an existing writer without losing aliases or new entries', async () => {
+  const api = new Fake(),
+    scope = hash('scope')
+  const a = new Cloud(api, 'google-ai-mode-sessions')
+  const q = new Queue(':memory:', scope, 'google-ai-mode')
+  const b = receiver(api, q, 'google-ai-mode-sessions')
+  const zip: Snapshot = {
+    ...msg('answer'),
+    site: 'google-ai-mode',
+    sid: 'gt-' + hash('history'),
+    source: 'zip',
+    googleState: hash('old'),
+    googleTime: 1797403000,
+  }
+  const web = { ...zip, sid: 'g-old', source: 'web' as const }
+  const key = (s: Snapshot) => keyFor(scope, s)
+  const old = await b.sync(key(zip), zip, () => undefined)
+  await b.sync(key(web), web, () => undefined)
+  const root = api.notes.get(b.index)
+  assert.equal(unpack(root.content).version, 2)
+  const next = { ...web, sid: 'g-next', googleState: hash('new'), googleTime: 1797403001 }
+  const id = hash('login')
+  const [, written] = await Promise.all([
+    a.account(id, { scope, on: true, revision: 0 }),
+    b.sync(key(next), next, () => undefined),
+  ])
+  assert.equal(unpack(root.content).version, 3)
+  assert.equal((await a.account(id)).legacy, true)
+  assert.equal((await b.inspect(key(web), web)).guid, old.guid)
+  assert.equal((await b.inspect(key(next), next)).guid, written.guid)
+  assert.equal(api.notes.size, 3)
+  q.db.close()
+})
+
+test('inspection proves the visible text, range and resource bytes without writing', async () => {
+  const api = new Fake(),
+    cloud = new Cloud(api),
+    s = msg('answer')
+  const k = keyFor('scope', s),
+    bytes = Buffer.from('contents')
+  s.messages[0].files.push({ name: 'test.pdf', sha: hash(bytes) })
+  const { guid } = await cloud.sync(k, s, () => bytes)
+  const note = api.notes.get(guid),
+    initial = structuredClone(api.notes)
+  const inspect = (snapshot: Snapshot) => cloud.inspect(k, snapshot)
+  assert.deepEqual(await inspect(s), { guid, n: 1, status: '已同步' })
+  const next = { ...s, messages: [...s.messages, ...msg('more').messages] }
+  assert.deepEqual(await inspect(next), { guid, n: 1, status: '有新增内容' })
+  assert.equal((await inspect({ ...s, partial: true })).status, '已备份已加载部分')
+  assert.equal((await inspect(msg('different'))).status, '待核对')
+  assert.equal((await inspect({ ...s, sid: 'elsewhere' })).status, '待核对')
+  const changed = structuredClone(s)
+  changed.messages[0].files[0].sha = hash('different')
+  assert.equal((await inspect(changed)).status, '正文已备份，附件不全')
+  assert.deepEqual(structuredClone(api.notes), initial)
+  await cloud.sync(k, next, () => bytes)
+  assert.equal((await inspect(s)).status, '已备份已加载部分')
+  assert.equal((await inspect({ ...msg('more'), partial: true })).status, '已备份已加载部分')
+  note.resources[0].data.body[0] ^= 1
+  assert.equal((await inspect(next)).status, '正文已备份，附件不全')
+  note.content += 'external'
+  assert.equal((await inspect(next)).status, '待核对')
+  api.getNote = async () => {
+    throw Error('offline')
+  }
+  assert.equal((await inspect(next)).status, '待核对')
+})
+
+test('v3 retains v1 Takeout alias migration, read-only inspection and bulk sync', async () => {
+  const api = new Fake(),
+    q = new Queue(':memory:', hash('google'), 'google-ai-mode')
+  const cloud = receiver(api, q, 'google-ai-mode-sessions')
+  const web: Snapshot = {
+    ...msg('text'),
+    site: 'google-ai-mode',
+    sid: 'g-old',
+    googleTime: 1797403000,
+  }
+  const zip: Snapshot = {
+    ...web,
+    sid: 'gt-' + hash('zip'),
+    source: 'zip',
+    googleState: hash('state'),
+  }
+  const key = (s: Snapshot) => keyFor(q.scope, s)
+  const old = await cloud.sync(key(web), web, () => undefined)
+  const root = api.notes.get(cloud.index),
+    r = unpack(root.content)
+  delete r.entries[key(web)].google
+  root.content = wrap('index', r)
+  const id = hash('google-user')
+  await cloud.account(id, { scope: q.scope, revision: 0, on: true })
+  const before = root.content
+  const read = api.getNote.bind(api),
+    reads: string[] = []
+  api.getNote = async (guid) => {
+    reads.push(guid)
+    return read(guid)
+  }
+  assert.equal((await cloud.inspect(key(zip), zip)).status, '待核对')
+  assert.deepEqual(reads, [cloud.index])
+  assert.equal(root.content, before)
+  assert.equal((await cloud.sync(key(zip), zip, () => undefined)).guid, old.guid)
+  assert.equal((await cloud.inspect(key(zip), zip)).guid, old.guid)
+  const next = {
+    ...zip,
+    sid: 'gt-' + hash('second'),
+    googleState: hash('other'),
+    googleTime: 1797403001,
+  }
+  assert.equal((await cloud.bulk([{ key: key(next), s: next }]))?.done.size, 1)
+  const alias = { ...web, sid: 'g-new', googleTime: next.googleTime }
+  assert.equal((await cloud.inspect(key(alias), alias)).status, '已同步')
+  assert.equal(
+    (await cloud.inspect(key(alias), { ...alias, messages: msg('conflict').messages })).status,
+    '待核对',
+  )
+  assert.equal(unpack(root.content).version, 3)
+  assert.equal((await cloud.account(id)).binding?.scope, q.scope)
+  assert.equal(api.notes.size, 3)
   q.db.close()
 })
