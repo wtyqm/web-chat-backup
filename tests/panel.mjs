@@ -79,17 +79,64 @@ try {
   assert.equal(await sw.evaluate(() => events.filter(([op]) => op === 'capture').length), 1)
   assert.equal(await sw.evaluate(() => captures.length), 1)
 
+  // Submit a two-part transfer from the same isolated world as the content script.
+  const attachment = () =>
+    sw.evaluate(async () => {
+      const [id, binding] = [...bindings][0]
+      const tab = (await chrome.tabs.query({ url: 'https://chat.deepseek.com/*' }))[0]
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [
+          { account: id.split(':')[1], scope: binding.scope, sid: 'first-conversation' },
+          captures[0],
+        ],
+        func: async (route, snapshot) => {
+          const ticket = crypto.randomUUID()
+          const chunks = []
+          const data = JSON.stringify({ sample: 'A'.repeat(2020000) })
+          for (let i = 0; i < 2; i++) {
+            const key = 'piece:' + ticket + ':' + i
+            const part = await chrome.runtime.sendMessage({
+              ...route,
+              op: 'blob',
+              key,
+              data: data.slice(i * 2000000, (i + 1) * 2000000),
+            })
+            if (!part.enabled) return { part }
+            chunks.push(key)
+          }
+          return chrome.runtime.sendMessage({
+            ...route,
+            op: 'capture',
+            inspect: false,
+            snapshot,
+            chunks,
+          })
+        },
+      })
+      return result
+    })
+  assert.equal((await attachment()).enabled, true)
+  await p.waitForTimeout(1200)
+  assert.equal(await sw.evaluate(() => captures.length), 2)
+  await sw.evaluate(() => captures.pop())
+
   // Simulate a remote disable while the enabled polling cache is still fresh.
   await sw.evaluate(() => {
     const [key, binding] = [...bindings][0]
     bindings.set(key, { ...binding, on: false, revision: binding.revision + 1 })
     calls.length = 0
   })
+  assert.match((await attachment()).fault, /备份设置已变化/)
+  assert.equal(
+    await sw.evaluate(async () =>
+      (await chrome.storage.local.getKeys()).some((k) => k.startsWith('piece:')),
+    ),
+    false,
+  )
   await p.evaluate(() => (document.querySelector('.ds-markdown').textContent = 'new answer'))
-  await wait(async () => {
-    const data = await chrome.storage.local.get()
-    return Object.entries(data).some(([k, b]) => k.startsWith('binding:') && b.on === false)
-  })
+  await wait(() => document.querySelector('#deepseek [data-id=summary]').textContent.includes('已关闭'))
+  assert.equal(await field('auto').isChecked(), false)
   assert.ok(await sw.evaluate(() => calls.some(([op]) => op === 'lookup')))
   assert.equal(await sw.evaluate(() => calls.some(([op]) => ['part', 'commit'].includes(op))), false)
   assert.equal(await sw.evaluate(() => captures.length), 1)

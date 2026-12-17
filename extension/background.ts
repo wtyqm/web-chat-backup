@@ -290,7 +290,36 @@ chrome.permissions.onAdded.addListener(() => void register())
 chrome.alarms.onAlarm.addListener(
   () => void automatic().catch(() => chrome.action.setBadgeText({ text: '!' })),
 )
+// Keep unaccepted attachment chunks in the sending document's transfer only.
+// On interruption the worker can drop them safely. Durable pieces are saved with their queue entry.
+const transfers = new Map<
+  string,
+  { parts: Record<string, string>; timer: ReturnType<typeof setTimeout> }
+>()
+const piecePattern = /^piece:([a-f0-9-]{36}):(\d{1,3})$/
+function transferId(m: any, sender: chrome.runtime.MessageSender, key: string) {
+  const ticket = piecePattern.exec(key)?.[1]
+  if (!ticket || !sender.documentId) throw Error('无效附件分块')
+  return [sender.documentId, m.account, m.scope, m.sid, ticket].join(':')
+}
+function takeParts(m: any, sender: chrome.runtime.MessageSender) {
+  if (m.op !== 'capture' || !m.chunks?.length) return {}
+  const id = transferId(m, sender, m.chunks[0])
+  const transfer = transfers.get(id)
+  if (!transfer) throw Error('附件传输已中断，待重试')
+  clearTimeout(transfer.timer)
+  transfers.delete(id)
+  if (
+    Object.keys(transfer.parts).length !== m.chunks.length ||
+    m.chunks.some(
+      (key: string, i: number) => !Object.hasOwn(transfer.parts, key) || !key.endsWith(':' + i),
+    )
+  )
+    throw Error('附件分块不完整，待重试')
+  return transfer.parts
+}
 async function fromPage(m: any, sender: chrome.runtime.MessageSender) {
+  const parts = takeParts(m, sender)
   const { site, sid } = await context(sender.tab?.url)
   if (
     !site ||
@@ -313,15 +342,16 @@ async function fromPage(m: any, sender: chrome.runtime.MessageSender) {
   const inspect = !b.on
   if (m.op === 'enabled') return { enabled: true, inspect, scope: b.scope }
   if (m.op === 'blob') {
-    if (
-      inspect ||
-      m.scope !== b.scope ||
-      typeof m.data !== 'string' ||
-      m.data.length > 2000000 ||
-      !/^piece:[a-f0-9-]{36}:\d{1,3}$/.test(m.key)
-    )
+    if (inspect || m.scope !== b.scope || typeof m.data !== 'string' || m.data.length > 2000000)
       throw Error('无效附件分块')
-    await local.set({ [m.key]: m.data })
+    const id = transferId(m, sender, m.key)
+    const transfer = transfers.get(id)
+    const staged = transfer?.parts ?? {}
+    const index = Object.keys(staged).length
+    if (!m.key.endsWith(':' + index) || index >= 128) throw Error('附件分块顺序错误')
+    if (transfer) clearTimeout(transfer.timer)
+    staged[m.key] = m.data
+    transfers.set(id, { parts: staged, timer: setTimeout(() => transfers.delete(id), 120000) })
     return { enabled: true }
   }
   if (m.op !== 'capture' || m.scope !== b.scope || m.inspect !== inspect) throw Error('备份设置已变化')
@@ -333,9 +363,9 @@ async function fromPage(m: any, sender: chrome.runtime.MessageSender) {
     const result = await transmit(route, { snapshot: s }, crypto.randomUUID(), true)
     await chrome.storage.session.set({ [key]: result.inspection })
   } else {
-    if (m.chunks?.some((k: string) => !/^piece:[a-f0-9-]{36}:\d{1,3}$/.test(k))) throw Error('无效分块')
     await chrome.storage.session.remove(key)
     await local.set({
+      ...parts,
       [bufferedKey(b) + crypto.randomUUID()]: {
         snapshot: s,
         route,
