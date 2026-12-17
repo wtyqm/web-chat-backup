@@ -178,6 +178,8 @@ function inspectedStatus(note: any, old: Snapshot, incoming: Snapshot) {
     }
   }
   if (start < 0) return '待核对'
+  // A matching prefix does not cover newly loaded turns, even on a partial page.
+  if (a.length < b.length) return '有新增内容'
   const resources = resourcesByHash(note)
   for (const m of a)
     for (const f of m.files) {
@@ -202,9 +204,7 @@ function inspectedStatus(note: any, old: Snapshot, incoming: Snapshot) {
     )
       return '正文已备份，附件不全'
   }
-  if (incoming.partial || a.length > b.length) return '已备份已加载部分'
-  if (a.length < b.length) return '有新增内容'
-  return old.partial ? '已备份已加载部分' : '已同步'
+  return incoming.partial || old.partial || a.length > b.length ? '已备份已加载部分' : '已同步'
 }
 // The service rejects a space at the end of Note.title, including one exposed by clipping.
 function noteTitle(s: Snapshot) {
@@ -237,7 +237,8 @@ export class Cloud {
     this.limit = limit
   }
   async list() {
-    let rows: any[] = []
+    const rows: any[] = []
+    let total: number | undefined
     while (true) {
       const result = await this.api.findNotesMetadata(
         new NoteStore.NoteFilter({ notebookGuid: this.book }),
@@ -245,8 +246,19 @@ export class Cloud {
         100,
         new NoteStore.NotesMetadataResultSpec({ includeTitle: true }),
       )
+      total ??= result.totalNotes
+      if (
+        typeof total !== 'number' ||
+        !Number.isSafeInteger(total) ||
+        total !== result.totalNotes ||
+        (result.startIndex != null && result.startIndex !== rows.length) ||
+        !Array.isArray(result.notes) ||
+        rows.length + result.notes.length > total ||
+        (!result.notes.length && rows.length < total)
+      )
+        throw Error('笔记列表不完整，待核对')
       rows.push(...result.notes)
-      if (rows.length >= result.totalNotes || !result.notes.length) return rows
+      if (rows.length === total) return rows
     }
   }
   async open(create = true) {
@@ -704,11 +716,14 @@ export class Cloud {
       return {
         guid,
         n: s.messages.filter((m) => m.role === 'user').length,
-        status: files.some((f) => !f.md5)
-          ? '正文已备份，附件不全'
-          : s.partial
-            ? '已备份已加载部分'
-            : '已同步',
+        status:
+          incoming.source === 'web'
+            ? inspectedStatus(actual, s, incoming)
+            : files.some((f) => !f.md5)
+              ? '正文已备份，附件不全'
+              : s.partial
+                ? '已备份已加载部分'
+                : '已同步',
         change: !state.s ? 'added' : changed ? 'updated' : 'skipped',
       }
     }

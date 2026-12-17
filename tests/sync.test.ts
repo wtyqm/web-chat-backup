@@ -129,9 +129,83 @@ test('first action after an offline replay keeps newer branch', async () => {
     k = keyFor('abc', old)
   await c.sync(k, latest, () => undefined)
   const r = await c.sync(k, old, () => undefined)
+  assert.equal(r.status, '待核对')
   assert.equal(unpack(api.notes.get(r.guid).content).s.messages[1].text, 'v2')
   await c.sync(k, { ...old, action: 30 }, () => undefined)
   assert.equal(unpack(api.notes.get(r.guid).content).s.messages[1].text, 'v1')
+})
+
+test('incomplete metadata on the first or later pages blocks lookup and creation', async () => {
+  for (const first of [true, false]) {
+    const api = new Fake(),
+      cloud = new Cloud(api),
+      id = hash('user'),
+      s = msg('text')
+    let calls = 0
+    api.findNotesMetadata = async () => ({
+      notes: !first && calls++ % 2 === 0 ? [{ title: 'other', guid: 'other' }] : [],
+      totalNotes: 2,
+    })
+    await assert.rejects(cloud.account(id), /待核对/)
+    await assert.rejects(cloud.account(id, { scope: hash('s'), on: true, revision: 0 }), /待核对/)
+    assert.equal((await cloud.inspect(keyFor('s', s), s)).status, '待核对')
+    assert.equal(api.notes.size, 0)
+  }
+  const api = new Fake()
+  let page = 0
+  api.findNotesMetadata = async () => ({
+    notes: [{ title: 'test', guid: String(page) }],
+    startIndex: page++,
+    totalNotes: 2,
+  })
+  assert.deepEqual((await new Cloud(api).list()).map((row) => row.guid), ['0', '1'])
+})
+
+test('simultaneous first bindings stop at duplicate roots without merging or deleting them', async () => {
+  const api = new Fake(),
+    a = new Cloud(api),
+    b = new Cloud(api)
+  const bind = (c: Cloud, name: string) =>
+    c.account(hash(name), { scope: hash(name + '-scope'), on: true, revision: 0 })
+  await Promise.all([assert.rejects(bind(a, 'a'), /核对/), assert.rejects(bind(b, 'b'), /核对/)])
+  assert.equal(api.notes.size, 2)
+  for (const root of api.notes.values()) {
+    assert.equal(root.title, indexTitle)
+    assert.equal(root.updateSequenceNum, 1)
+    assert.deepEqual(unpack(root.content).accounts, {})
+  }
+  await assert.rejects(new Cloud(api).account(hash('a')), /核对/)
+  assert.equal(api.notes.size, 2)
+})
+
+test('unbacked visible turns outrank partial loading and missing files, web receipts check actual coverage', async () => {
+  const api = new Fake(),
+    cloud = new Cloud(api)
+  api.max = 100000
+  const turns = Array.from({ length: 10 }, (_, i) => msg('answer-' + i).messages).flat()
+  for (const missing of [false, true]) {
+    const now = {
+      ...msg('text'),
+      sid: 'test-' + missing,
+      messages: structuredClone(turns),
+      partial: true,
+    }
+    if (missing) now.messages[0].files.push({ name: 'missing.pdf', reason: '网页未提供原件' })
+    const eight = { ...now, messages: now.messages.slice(0, 16), partial: false }
+    const k = keyFor('s', now)
+    const { guid } = await cloud.sync(k, eight, () => undefined)
+    assert.deepEqual(await cloud.inspect(k, now), { status: '有新增内容', n: 8, guid })
+    assert.deepEqual(await cloud.inspect(k, { ...now, partial: false }), {
+      status: '有新增内容', n: 8, guid,
+    })
+    if (!missing) {
+      const ten = { ...now, partial: false }
+      assert.equal((await cloud.sync(k, ten, () => undefined)).status, '已同步')
+      assert.equal((await cloud.sync(k, eight, () => undefined)).status, '已备份已加载部分')
+      assert.equal((await cloud.sync(k, now, () => undefined)).status, '已备份已加载部分')
+      assert.equal(unpack(api.notes.get(guid).content).s.messages.length, 20)
+    }
+  }
 })
 
 function receiver(api: Fake, q: Queue, name = target) {
