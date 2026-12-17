@@ -257,6 +257,7 @@ try {
     'reopened tab must offer explicit masked confirmation',
   )
   assert.match(await field('resume').innerText(), /1234/)
+  assert.equal(await field('single').isVisible(), false, 'multiple local bindings')
   assert.equal(await field('mail').inputValue(), '')
   assert.equal(
     await ui.evaluate(async () =>
@@ -331,6 +332,137 @@ try {
   assert.equal(await field('resume').isVisible(), false)
   console.log(
     'PASS DeepSeek manual reopen, scope reuse, no silent capture, off, different account, automatic ID',
+  )
+  // Start with only the original phone binding in this isolated test profile.
+  await ui.goto('about:blank')
+  await p.goto(manualUrl)
+  await sw.evaluate(async (scope) => {
+    const all = await chrome.storage.local.get()
+    const keys = Object.keys(all).filter((k) => k.startsWith('binding:') && k.includes(':deepseek:'))
+    const saved = all[keys.find((k) => all[k].scope === scope)]
+    await chrome.storage.local.remove(keys.filter((k) => all[k].scope !== scope))
+    await chrome.storage.local.set({ ['last:' + saved.owner + ':deepseek']: saved.account })
+    captures.length = calls.length = 0
+  }, before.scope)
+  const popup = 'chrome-extension://' + id + '/panel.html'
+  await ui.goto(popup)
+  await visible(field('single'))
+  assert.equal(await field('single').isChecked(), false)
+  await ui.screenshot({ path: path.join(dir, 'single-choice.png'), fullPage: true })
+  await field('single').click()
+  await visible(field('auto'))
+  assert.equal(await field('auto').isChecked(), false, 'choice must preserve backup off')
+  assert.equal(await field('single').isChecked(), true)
+  await p.waitForTimeout(2700)
+  assert.equal(await sw.evaluate(() => captures.length), 0)
+  assert.ok(await sw.evaluate(() => calls.some(([op]) => op === 'inspect')))
+  assert.equal(await sw.evaluate(() => calls.some(([op]) => op === 'bind')), false)
+  await field('auto').click()
+  await visible(field('conversation'))
+  await p.waitForTimeout(2800)
+  assert.equal(await sw.evaluate(() => captures.length), 1)
+  await field('conversation').click()
+  await wait(() => document.querySelector('#deepseek [data-id=state]').innerText.includes('暂停'))
+  await ui.goto('about:blank')
+  await p.close()
+  p = await ctx.newPage()
+  await p.goto(manualUrl)
+  await p.waitForTimeout(2700)
+  assert.equal(await sw.evaluate(() => captures.length), 1, 'pause must persist')
+  await p.goto(manualUrl + '-reopen')
+  await p.waitForTimeout(2800)
+  await p.evaluate(() => {
+    history.pushState({}, '', '/a/chat/s/manual-case-next')
+    document.body.innerHTML = document.body.innerHTML.replace('question', 'next question')
+  })
+  await p.waitForTimeout(2800)
+  assert.deepEqual(await sw.evaluate(() => captures.map((s) => s.sid)), [
+    'manual-case',
+    'manual-case-reopen',
+    'manual-case-next',
+  ])
+  assert.ok(
+    await sw.evaluate(
+      (scope) => calls.filter(([op]) => op === 'commit').every((v) => v[3] === scope),
+      before.scope,
+    ),
+  )
+  await ui.goto(popup)
+  await visible(field('auto'))
+  assert.equal(await field('accountTitle').innerText(), '默认备份账号')
+  await ui.screenshot({ path: path.join(dir, 'single-on.png'), fullPage: true })
+  await field('single').click()
+  await visible(field('resume'))
+  await go(manualUrl + '-off')
+  await visible(field('resume'))
+  await p.waitForTimeout(2700)
+  assert.equal(await sw.evaluate(() => captures.length), 3)
+  await field('single').click()
+  await visible(field('auto'))
+  await p.evaluate(() =>
+    document.body.insertAdjacentHTML(
+      'afterbegin',
+      '<aside data-current-user-id="other-user">Other</aside>',
+    ),
+  )
+  await visible(field('first'))
+  await go(manualUrl + '-after-switch')
+  await visible(field('resume'))
+  assert.equal(await field('single').isChecked(), false)
+  await field('single').click()
+  await visible(field('auto'))
+  await p.evaluate(() =>
+    document.body.insertAdjacentHTML(
+      'afterbegin',
+      '<aside data-current-user-id="first-user">A</aside><aside data-current-user-id="second-user">B</aside>',
+    ),
+  )
+  await visible(field('hint').filter({ hasText: '多个账号' }))
+  await go(manualUrl + '-after-conflict')
+  await visible(field('resume'))
+  assert.equal(await sw.evaluate(() => captures.length), 3)
+  // A stale popup and a second binding must both prevent silent reuse.
+  const stale = await ui.evaluate(async (scope) => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+    const m = { site: 'deepseek', current: true, sid: 'manual-case-after-conflict' }
+    const status = await chrome.runtime.sendMessage({ ...m, op: 'status' })
+    return chrome.runtime.sendMessage({
+      ...m,
+      op: 'single',
+      owner: status.owner,
+      scope,
+      label: status.saved.label,
+      tabId: tab.id,
+      verificationId: 'stale',
+      on: true,
+    })
+  }, before.scope)
+  assert.match(stale.fault, /页面或登录账号已变化/)
+  await field('single').click()
+  await visible(field('auto'))
+  await sw.evaluate(async () => {
+    const { deepseekSingle: route } = await chrome.storage.local.get('deepseekSingle')
+    const account = 'e'.repeat(64)
+    await chrome.storage.local.set({
+      ['binding:' + route.owner + ':deepseek:' + account]: {
+        ...route,
+        account,
+        scope: account,
+        label: '•••• 4321',
+      },
+    })
+  })
+  await go(manualUrl + '-second-binding')
+  await visible(field('resume'))
+  assert.equal(await field('single').isVisible(), false)
+  await p.waitForTimeout(2800)
+  assert.equal(await sw.evaluate(() => captures.length), 3)
+  assert.equal(
+    await sw.evaluate(async () => (await chrome.storage.local.get('deepseekSingle')).deepseekSingle),
+    undefined,
+  )
+  console.log(
+    'PASS single-account opt-in, inspect, pause, popup-free reopen + SPA, disable, switch, conflict',
   )
   assert.deepEqual(errors, [])
   console.log(

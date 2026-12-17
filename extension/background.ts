@@ -2,6 +2,7 @@ import { HOST, check } from '../contracts/model.ts'
 import { GOOGLE, isMode } from './sites/google-ai-mode/identity.ts'
 import { context, origins, type Site } from './identity.ts'
 const local = chrome.storage.local
+const singleKey = 'deepseekSingle'
 void local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
 type Route = { site: Site; scope: string; account: string; owner: string }
 type Binding = Route & { on: boolean; revision: number; profile: string; label: string; checked: number }
@@ -323,18 +324,41 @@ async function fromPage(m: any, sender: chrome.runtime.MessageSender) {
   const { site, sid } = await context(sender.tab?.url)
   if (
     !site ||
-    !sid ||
     sender.frameId !== 0 ||
     !sender.url?.startsWith(origins[site].slice(0, -1)) ||
     !(await chrome.permissions.contains({ origins: [origins[site]] }))
   )
     return { enabled: false }
   if (sid !== m.sid) throw Error('会话已切换')
+  if (site === 'deepseek' && m.op === 'resolveDeepSeek') {
+    if (sender.tab?.incognito) return {}
+    const choice = await get<Route>(singleKey)
+    if (!choice) return {}
+    if (m.conflict || (m.detected && m.detected !== choice.account)) {
+      await local.remove(singleKey)
+      return {}
+    }
+    if (!sid || m.detected) return {}
+    const saved = await singleContact((await machine(site)).owner)
+    if (!saved) return {}
+    return { login: { account: saved.account, label: saved.label, single: true } }
+  }
+  if (!sid) return { enabled: false }
   if (!valid(m.account)) return { enabled: false, phase: '请先核对登录账号' }
   // Only the final capture enqueues a snapshot. Check again after any attachment
   // chunks, bypassing both the polling cache and already running lookups.
   const { binding: b } = await findBinding(site, m.account, m.label, undefined, m.op === 'capture')
   if (!b) return { enabled: false, phase: '等待首次确认' }
+  if (m.single) {
+    const saved = await singleContact(b.owner)
+    if (
+      site !== 'deepseek' ||
+      sender.tab?.incognito ||
+      saved?.account !== b.account ||
+      saved?.scope !== b.scope
+    )
+      throw Error('单账号设置已变化，请重新核对')
+  }
   if (m.op === 'enabled' && sender.tab?.active)
     await local.set({ ['last:' + b.owner + ':' + site]: m.account })
   const off = await get(offKey(b, sid))
@@ -400,7 +424,51 @@ async function savedContact(owner: string, selector: string) {
   )
     return
   if (Object.values(all).filter((entry: any) => entry?.label === b.label).length !== 1) return
-  return b
+  return { ...b, only: keys.length === 1 }
+}
+async function singleContact(owner: string) {
+  const choice = await get<Route>(singleKey)
+  if (!choice) return
+  const saved = await savedContact(owner, 'last:' + owner + ':deepseek')
+  if (
+    choice.owner === owner &&
+    saved?.only &&
+    saved.account === choice.account &&
+    saved.scope === choice.scope
+  )
+    return saved
+  await local.remove(singleKey)
+}
+async function setSingle(m: any, owner: string, selector: string) {
+  if (m.owner !== owner) throw Error('印象笔记账号变化，请重新打开')
+  if (!m.on) {
+    await local.remove(singleKey)
+    return {}
+  }
+  const saved = await savedContact(owner, selector)
+  if (
+    !saved?.only ||
+    saved.scope !== m.scope ||
+    saved.label !== m.label ||
+    (m.account && m.account !== saved.account)
+  )
+    throw Error('请先核对唯一的 DeepSeek 账号')
+  const { binding } = await findBinding('deepseek', saved.account, saved.label, undefined, true)
+  if (!binding || binding.owner !== owner || binding.scope !== saved.scope)
+    throw Error('无法核实原备份，请稍后再试')
+  // The tab may have navigated while the native lookup was in progress.
+  const page = await chrome.tabs.sendMessage(m.tabId, { op: 'identity' })
+  if (
+    !page?.verificationId ||
+    page.verificationId !== m.verificationId ||
+    page.sid !== m.sid ||
+    page.identity === null ||
+    page.identity?.account !== m.account ||
+    (await chrome.tabs.get(m.tabId)).incognito
+  )
+    throw Error('页面或登录账号已变化，请重新确认')
+  await local.set({ [singleKey]: routeOf(binding) })
+  return {}
 }
 async function panel(m: any) {
   const site: Site = m.site
@@ -415,6 +483,8 @@ async function panel(m: any) {
   const canRead = await chrome.permissions.contains({ origins: [origins[site]] })
   const common = { permission: canRead, owner: info.owner }
   if (!canRead && m.current) return { ...common, unknown: true }
+  if (site === 'deepseek' && m.current && m.sid && m.op === 'single')
+    return setSingle(m, info.owner, selector)
   if (site === 'deepseek' && m.current && m.sid && !account && canRead) {
     const saved = await savedContact(info.owner, selector)
     if (m.op === 'resume') {
@@ -429,6 +499,7 @@ async function panel(m: any) {
       return {
         ...common,
         unknown: true,
+        canSingle: saved.only,
         profile: saved.profile,
         saved: { label: saved.label, scope: saved.scope },
       }
@@ -484,9 +555,12 @@ async function panel(m: any) {
   const unassigned = site === 'deepseek' && (await hasUnassigned())
   const key = 'inspection:' + b.scope + ':' + sid
   const readOnly = sid && !b.on ? (await chrome.storage.session.get(key))[key] : undefined
+  const contact = site === 'deepseek' && sid ? await savedContact(info.owner, selector) : undefined
   return {
     ...common,
     ...b,
+    canSingle: contact?.only && contact.account === b.account,
+    single: !!contact && (await singleContact(info.owner))?.account === b.account,
     enabled: b.on,
     unassigned,
     lastImport: await get(importKey(b)),

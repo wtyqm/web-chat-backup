@@ -1,4 +1,4 @@
-import { login, type Login } from '../../identity.ts'
+import { accountControls, login, type Login } from '../../identity.ts'
 import Turndown from 'turndown'
 import { gfm } from 'turndown-plugin-gfm'
 import { MAX_FILE, type Snapshot, type Message, type FileRef } from '../../../contracts/model.ts'
@@ -32,7 +32,8 @@ const busy = () =>
   Array.from(document.querySelectorAll<HTMLElement>(busySelector)).some(
     (e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden',
   )
-const monitored = rowSelector + ',' + busySelector + ',textarea,[contenteditable=true],title'
+const monitored =
+  rowSelector + ',' + busySelector + ',textarea,[contenteditable=true],title,' + accountControls
 function relevant(m: MutationRecord) {
   const el = m.target instanceof Element ? m.target : m.target.parentElement
   if (el?.closest(monitored) || m.type === 'attributes') return true
@@ -76,10 +77,19 @@ function install() {
     verificationId = crypto.randomUUID()
   }
   let priorAccount = ''
-  async function current() {
+  async function current(): Promise<(Login & { single?: boolean }) | undefined | null> {
+    const sid = session()
     const found = await login('deepseek')
-    if (found || manual?.sid !== session()) manual = undefined
-    return found || manual?.login
+    if (found !== undefined || manual?.sid !== sid) manual = undefined
+    if (manual) return manual.login
+    const result = await chrome.runtime.sendMessage({
+      op: 'resolveDeepSeek',
+      sid,
+      detected: found?.account,
+      conflict: found === null,
+    })
+    if (result?.fault) throw Error(result.fault)
+    return found === undefined ? result?.login : found
   }
   let timer = 0,
     revision = 0,
@@ -150,7 +160,11 @@ function install() {
   )
   async function scan(rev: number) {
     const sid = session()
-    if (!sid || !chrome.runtime.id) return
+    if (!chrome.runtime.id) return
+    if (!sid) {
+      await current()
+      return
+    }
     if (route !== sid) {
       if (route) {
         op = 0
@@ -161,6 +175,8 @@ function install() {
       last = ''
     }
     const identity = await current()
+    if (rev !== revision || sid !== session()) return
+    const single = identity?.single
     const account = identity?.account
     if (priorAccount && priorAccount !== account) {
       last = before = opid = ''
@@ -171,6 +187,7 @@ function install() {
     priorAccount = account || ''
     const access = await chrome.runtime.sendMessage({
       op: 'enabled',
+      single,
       sid,
       account,
       label: identity?.label,
@@ -348,6 +365,7 @@ function install() {
         const key = 'piece:' + ticket + ':' + chunks.length
         const ok = await chrome.runtime.sendMessage({
           op: 'blob',
+          single,
           account,
           scope: access.scope,
           sid,
@@ -359,9 +377,11 @@ function install() {
       }
     }
     if (rev !== revision || sid !== session()) return
-    if ((await current())?.account !== account || rev !== revision) return
+    const latest = await current()
+    if (latest?.account !== account || latest?.single !== single || rev !== revision) return
     const res = await chrome.runtime.sendMessage({
       op: 'capture',
+      single,
       account,
       sid,
       inspect: access.inspect,
@@ -426,8 +446,15 @@ function install() {
   })
   chrome.runtime.onMessage.addListener((m, _s, reply) => {
     if (m.op === 'identity') {
-      void current().then((identity) =>
-        reply({ identity, sid: session(), phase, manual: !!manual, verificationId }),
+      const id = verificationId
+      void current().then(
+        (identity) =>
+          reply(
+            id === verificationId
+              ? { identity, sid: session(), phase, manual: !!manual, verificationId }
+              : undefined,
+          ),
+        () => reply(undefined),
       )
       return true
     }

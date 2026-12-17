@@ -17,8 +17,17 @@ async function readPage() {
     t?.id && site
       ? await chrome.tabs.sendMessage(t.id, { op: 'identity' }).catch(() => undefined)
       : undefined
-  const key = JSON.stringify([t?.id, site, sid, data?.identity?.account, data?.verificationId, !!t?.url])
-  return { tabId: t?.id, site, sid, data, key, readable: !!t?.url }
+  const key = JSON.stringify([
+    t?.id,
+    site,
+    sid,
+    data?.identity?.account,
+    data?.identity === null,
+    data?.identity?.single,
+    data?.verificationId,
+    !!t?.url,
+  ])
+  return { tabId: t?.id, site, sid, data, key, readable: !!t?.url, incognito: t?.incognito }
 }
 type Page = Awaited<ReturnType<typeof readPage>>
 function importReport(result: any) {
@@ -65,7 +74,15 @@ function makeCard(site: Site) {
       sid = request.sid
     const bound = !!r.scope,
       session = !!(current && sid)
-    const manual = !!(r.permission && session && r.unknown && site === 'deepseek' && page.data)
+    const conflict = current && site === 'deepseek' && page.data?.identity === null
+    const manual = !!(
+      r.permission &&
+      session &&
+      r.unknown &&
+      site === 'deepseek' &&
+      page.data &&
+      !conflict
+    )
     const saved = manual && r.saved
     const suggest = saved && !enteringOther
     const err = r.fault || r.queueError
@@ -88,9 +105,11 @@ function makeCard(site: Site) {
       suggest
         ? '上次关联账号'
         : current
-          ? page.data?.manual
-            ? '本次核对'
-            : '登录账号'
+          ? page.data?.identity?.single
+            ? '默认备份账号'
+            : page.data?.manual
+              ? '本次核对'
+              : '登录账号'
           : '上次备份账号',
     )
     text(
@@ -104,6 +123,17 @@ function makeCard(site: Site) {
     text('profile', r.profile || (bound ? '自动 · ' + r.scope.slice(0, 10) : '—'))
     show('session', session)
     show('pendingRow', !suggest)
+    const single = r.canSingle && (suggest || bound) && !page.incognito && page.data?.verificationId
+    show('singleRow', single)
+    input('single').checked = !!r.single
+    text(
+      'singleHint',
+      !single
+        ? ''
+        : r.single
+          ? '网页未显示账号时自动沿用此账号。换号前请先关闭，避免备份到原账号。'
+          : '只用这一个账号？开启即确认此账号，今后无需逐次确认。换号前请先关闭。',
+    )
     const phase = page.data?.sid === sid && page.data?.phase !== '等待首次确认' ? page.data?.phase : ''
     text(
       'state',
@@ -142,31 +172,35 @@ function makeCard(site: Site) {
     text(
       'hint',
       err ||
-        (!r.permission
-          ? '首次使用请授权，再打开已登录的' + names[site] + ' 页面。'
-          : suggest
-            ? '原绑定已保留。DeepSeek 未提供完整账号信息，请确认后再核对本次对话。'
-            : manual
-              ? '网页未提供唯一账号标识。请核对当前对话所属的登录邮箱或手机，仅本次打开有效。'
-              : r.unknown
-                ? current
-                  ? !page.data
-                    ? '请刷新当前页面后重试。'
-                    : site === GOOGLE
-                      ? '请确认已登录唯一的 Google 账号。'
-                      : '请打开具体对话核对登录账号。'
-                  : '请打开对应网站以识别账号。'
-                : r.unbound
-                  ? r.profile
-                    ? '如属于原账号，请关联原备份。若登录了其他账号，请按新账号开启。'
-                    : r.legacy
-                      ? '存在旧版备份，请先核对原代号。'
-                      : '确认开启后将备份到当前授权的印象笔记。'
-                  : r.unassigned
-                    ? '旧版暂存记录尚未全部核对，已保留在本机。'
-                    : current && !sid
-                      ? '尚未识别到具体会话。'
-                      : ''),
+        (conflict
+          ? '页面有多个账号标识，请核对登录状态后刷新。'
+          : !r.permission
+            ? '首次使用请授权，再打开已登录的' + names[site] + ' 页面。'
+            : suggest
+              ? single
+                ? '也可以只确认本次对话。'
+                : 'DeepSeek 未提供完整账号信息，请先确认本次对话。'
+              : manual
+                ? '网页未提供唯一账号标识。请核对当前对话所属的登录邮箱或手机，仅本次打开有效。'
+                : r.unknown
+                  ? current
+                    ? !page.data
+                      ? '请刷新当前页面后重试。'
+                      : site === GOOGLE
+                        ? '请确认已登录唯一的 Google 账号。'
+                        : '请打开具体对话核对登录账号。'
+                    : '请打开对应网站以识别账号。'
+                  : r.unbound
+                    ? r.profile
+                      ? '如属于原账号，请关联原备份。若登录了其他账号，请按新账号开启。'
+                      : r.legacy
+                        ? '存在旧版备份，请先核对原代号。'
+                        : '确认开启后将备份到当前授权的印象笔记。'
+                    : r.unassigned
+                      ? '旧版暂存记录尚未全部核对，已保留在本机。'
+                      : current && !sid
+                        ? '尚未识别到具体会话。'
+                        : ''),
     )
   }
   async function act(op: string, params: any = {}) {
@@ -255,7 +289,7 @@ function makeCard(site: Site) {
         request.current &&
         request.sid &&
         page.tabId &&
-        ['pause', 'enable'].includes(op) &&
+        (['pause', 'enable'].includes(op) || (op === 'single' && !page.data?.identity)) &&
         !params.off
       )
         await chrome.tabs.sendMessage(page.tabId, { op: 'rescan' }).catch(() => {})
@@ -291,6 +325,13 @@ function makeCard(site: Site) {
     void act('verify')
   }
   el('auto').onchange = () => void act('enable', { on: input('auto').checked })
+  el('single').onchange = () =>
+    void act('single', {
+      on: input('single').checked,
+      tabId: page.tabId,
+      verificationId: page.data?.verificationId,
+      ...status.saved,
+    })
   el('conversation').onchange = () => void act('pause', { off: !input('conversation').checked })
   el('sync').onclick = () => void act('retry')
   el('zip').onclick = () => void act('zip')

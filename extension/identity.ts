@@ -15,7 +15,10 @@ export async function context(raw = ''): Promise<{ site?: Site; sid?: string }> 
     }
   return {}
 }
-export async function login(site: Site): Promise<Login | undefined> {
+export const accountControls =
+  'aside [data-user-id],nav [data-user-id],[data-testid="user-menu"],[data-testid="account-menu"],[aria-label*="账号"],[aria-label*="Account"],[data-current-user-id]'
+// A conflict (null) must never use the single-account fallback for missing identifiers.
+export async function login(site: Site): Promise<Login | undefined | null> {
   const ids = new Set<string>()
   const visible = (el: Element) =>
     el.getClientRects().length &&
@@ -37,15 +40,13 @@ export async function login(site: Site): Promise<Login | undefined> {
   } else {
     // Only account controls outside conversation content. Never identify a user by a nickname or masked contact.
     const uids = new Set<string>()
-    for (const el of document.querySelectorAll<HTMLElement>(
-      'aside [data-user-id],nav [data-user-id],[data-testid="user-menu"],[data-testid="account-menu"],[aria-label*="账号"],[aria-label*="Account"],[data-current-user-id]',
-    )) {
+    for (const el of document.querySelectorAll<HTMLElement>(accountControls)) {
       if (!visible(el) || el.closest('a[href*="/a/chat/s/"]')) continue
       const uid = el.dataset.currentUserId || el.dataset.userId
       if (uid && /^[a-zA-Z0-9_-]{6,100}$/.test(uid)) uids.add(uid)
       email(el.dataset.email || el.getAttribute('aria-label') || '')
     }
-    if (uids.size > 1) return
+    if (uids.size > 1 || ids.size > 1) return null
     if (uids.size === 1) {
       const account = await fingerprint('deepseek:uid:' + Array.from(uids)[0])
       return { account, label: 'DeepSeek · ' + account.slice(0, 6) }
