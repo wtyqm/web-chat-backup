@@ -1,0 +1,30 @@
+{
+  "name": "web-chat-backup",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --no-warnings --test --test-isolation=none tests/*.test.ts",
+    "build": "node installer/build.mjs",
+    "check": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "evernote": "2.0.5",
+    "marked": "^16.0.0",
+    "sanitize-html": "^2.17.0",
+    "yauzl": "^3.2.0"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.0",
+    "@types/node": "^24.0.0",
+    "@types/sanitize-html": "^2.16.0",
+    "@types/turndown": "^5.0.5",
+    "@types/yauzl": "^2.10.3",
+    "esbuild": "^0.25.10",
+    "playwright-core": "^1.55.0",
+    "prettier": "3.6.2",
+    "turndown": "^7.2.0",
+    "turndown-plugin-gfm": "^1.0.2",
+    "typescript": "^5.9.0"
+  }
+}

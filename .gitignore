@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.sqlite*
+*.log
+*.zip
+.env

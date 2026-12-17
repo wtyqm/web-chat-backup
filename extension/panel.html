@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>会话归档</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="10" fill="#155849" />
+          <path d="M8 10h16v4H8zM10 14v9h12v-9m-9 4h6" fill="none" stroke="#fff" stroke-width="1.7" />
+        </svg>
+        <h1>会话归档</h1>
+        <span id="site">Web Chat · 0.3.0</span>
+      </header>
+      <section>
+        <small id="context">本机接收程序</small>
+        <h2 id="state">正在连接…</h2>
+        <div id="meta"></div>
+      </section>
+      <label>启用 DeepSeek 自动备份<input type="checkbox" id="enabled" /></label>
+      <label>启用 Google AI Mode 自动备份<input type="checkbox" id="google" /></label>
+      <label
+        >Google 账号代号<input
+          id="profile"
+          style="width: 120px; height: 24px"
+          value="personal"
+          maxlength="40"
+      /></label>
+      <small id="diag"></small>
+      <label id="per">当前会话<input type="checkbox" id="session" /></label>
+      <footer><button id="sync">立即同步</button><button id="import">DeepSeek ZIP</button></footer>
+      <button id="takeout" hidden style="width:100%;margin-top:8px">Google Takeout ZIP · 预览并导入</button>
+      <p id="report" role="status"></p>
+      <details>
+        <summary>设置与使用说明</summary>
+        <p>
+          先在本机运行“授权设置”，再启用自动备份。在已登录的 AI Mode 标签页中打开面板授权
+          www.google.com。只备份 AI 模式对话，目标为 google-ai-mode-sessions。两站都可用
+          personal。同一站点换电脑请沿用原代号，换账号请使用不同代号，按网站及会话暂停采集不会撤回之前的待同步记录。
+        </p>
+        <p>
+          Google 仅导入 AI Mode 活动 HTML 中完整的问答，不含附件。DeepSeek 导入会将官方 v3 ZIP 内所有当前分支加入上传队列。请确认这是当前配置的账号。印象笔记中请保留
+          ai-sessions 组下的 deepseek-sessions 笔记本及同步索引。
+        </p>
+        <p>不要手改自动备份的笔记。原件缺失或超限时保留文件信息。更换账号前请先完成同步并重新配置。</p>
+      </details>
+    </main>
+    <script src="panel.js"></script>
+  </body>
+</html>
