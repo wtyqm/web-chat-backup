@@ -175,6 +175,7 @@ button {
   margin-top: 10px;
 }
 footer button + button,
+[data-id='other'],
 [data-id='previous'] {
   background: white;
   color: #155849;

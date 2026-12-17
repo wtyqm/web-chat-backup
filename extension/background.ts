@@ -382,6 +382,26 @@ async function hasUnassigned() {
     if (k.startsWith('out:') && (await get(k))?.snapshot?.site === 'deepseek') return true
   return false
 }
+// A saved masked contact is a choice for the user, never proof of who is signed in.
+async function savedContact(owner: string, selector: string) {
+  const account = await get(selector)
+  if (!valid(account)) return
+  const prefix = index(owner, 'deepseek', '')
+  const keys = (await local.getKeys()).filter((k) => k.startsWith(prefix))
+  const all = await local.get(keys)
+  const b = all[prefix + account] as Binding | undefined
+  if (
+    !b ||
+    b.owner !== owner ||
+    b.site !== 'deepseek' ||
+    b.account !== account ||
+    !valid(b.scope) ||
+    !/^(?:•••• \d{4}|.•••@[\w.-]+)$/u.test(b.label)
+  )
+    return
+  if (Object.values(all).filter((entry: any) => entry?.label === b.label).length !== 1) return
+  return b
+}
 async function panel(m: any) {
   const site: Site = m.site
   if (!Object.hasOwn(origins, site)) throw Error('未知平台')
@@ -395,6 +415,24 @@ async function panel(m: any) {
   const canRead = await chrome.permissions.contains({ origins: [origins[site]] })
   const common = { permission: canRead, owner: info.owner }
   if (!canRead && m.current) return { ...common, unknown: true }
+  if (site === 'deepseek' && m.current && m.sid && !account && canRead) {
+    const saved = await savedContact(info.owner, selector)
+    if (m.op === 'resume') {
+      if (!saved || m.owner !== info.owner || saved.scope !== m.scope || saved.label !== m.label)
+        throw Error('上次关联的账号已变化，请重新核对')
+      const { binding } = await findBinding(site, saved.account, saved.label, undefined, true)
+      if (!binding || binding.owner !== info.owner || binding.scope !== saved.scope)
+        throw Error('无法核实原备份，请稍后再试')
+      return { login: { account: saved.account, label: saved.label } }
+    }
+    if (saved && m.op === 'status')
+      return {
+        ...common,
+        unknown: true,
+        profile: saved.profile,
+        saved: { label: saved.label, scope: saved.scope },
+      }
+  }
   if (!valid(account)) {
     const old = site === GOOGLE ? await get('googleConfig') : undefined
     return { ...common, profile: old?.profile || info.profile, unknown: true }

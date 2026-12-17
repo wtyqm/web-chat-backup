@@ -17,7 +17,7 @@ async function readPage() {
     t?.id && site
       ? await chrome.tabs.sendMessage(t.id, { op: 'identity' }).catch(() => undefined)
       : undefined
-  const key = JSON.stringify([t?.id, site, sid, data?.identity?.account, !!t?.url])
+  const key = JSON.stringify([t?.id, site, sid, data?.identity?.account, data?.verificationId, !!t?.url])
   return { tabId: t?.id, site, sid, data, key, readable: !!t?.url }
 }
 type Page = Awaited<ReturnType<typeof readPage>>
@@ -57,6 +57,7 @@ function makeCard(site: Site) {
   )
   let request: any = {},
     status: any = {},
+    enteringOther = false,
     page: Page
   function paint(r: any) {
     status = r
@@ -64,6 +65,9 @@ function makeCard(site: Site) {
       sid = request.sid
     const bound = !!r.scope,
       session = !!(current && sid)
+    const manual = !!(r.permission && session && r.unknown && site === 'deepseek' && page.data)
+    const saved = manual && r.saved
+    const suggest = saved && !enteringOther
     const err = r.fault || r.queueError
     const pending = bound ? r.pending + ' 项' : '—'
     const label = r.fault
@@ -74,24 +78,41 @@ function makeCard(site: Site) {
           ? (r.enabled ? '已启用' : '已关闭') + ' · 待传 ' + r.pending
           : !r.permission
             ? '未授权'
-            : r.unbound
+            : r.unbound || saved
               ? '待确认'
               : '未识别'
     text('summary', label)
     el('summary').classList.toggle('alert', !!err || !!r.unbound)
-    text('accountTitle', current ? (page.data?.manual ? '本次核对' : '登录账号') : '上次备份账号')
-    text('account', request.label || r.label || (r.fault ? '暂不可用' : current ? '未识别' : '尚未关联'))
+    text(
+      'accountTitle',
+      suggest
+        ? '上次关联账号'
+        : current
+          ? page.data?.manual
+            ? '本次核对'
+            : '登录账号'
+          : '上次备份账号',
+    )
+    text(
+      'account',
+      suggest
+        ? saved.label
+        : request.label || r.label || (r.fault ? '暂不可用' : current ? '未识别' : '尚未关联'),
+    )
     text('pending', pending)
     text('lastImport', importReport(r.lastImport))
     text('profile', r.profile || (bound ? '自动 · ' + r.scope.slice(0, 10) : '—'))
     show('session', session)
+    show('pendingRow', !suggest)
     const phase = page.data?.sid === sid && page.data?.phase !== '等待首次确认' ? page.data?.phase : ''
     text(
       'state',
       r.fault
         ? '待核对'
         : !bound
-          ? '等待账号确认'
+          ? suggest
+            ? '请确认这段对话属于哪个账号'
+            : '等待账号确认'
           : r.off
             ? '当前会话已暂停'
             : r.waiting
@@ -104,8 +125,11 @@ function makeCard(site: Site) {
     input('auto').checked = !!r.enabled
     input('conversation').checked = !r.off
     show('grant', !r.permission && !r.fault)
-    const manual = r.permission && session && r.unknown && site === 'deepseek' && page.data
-    show('verify', manual)
+    show('resume', suggest)
+    show('other', saved)
+    text('resume', suggest ? '确认使用 ' + saved.label : '')
+    text('other', enteringOther ? '返回上次关联账号' : '使用其他账号')
+    show('verify', manual && !suggest)
     const canBind = r.permission && r.unbound && current
     show('previous', canBind && r.profile)
     show('recover', canBind && site === GOOGLE && !r.profile)
@@ -120,27 +144,29 @@ function makeCard(site: Site) {
       err ||
         (!r.permission
           ? '首次使用请授权，再打开已登录的' + names[site] + ' 页面。'
-          : manual
-            ? '网页未提供唯一账号标识。请核对当前对话所属的登录邮箱或手机，仅本次打开有效。'
-            : r.unknown
-              ? current
-                ? !page.data
-                  ? '请刷新当前页面后重试。'
-                  : site === GOOGLE
-                    ? '请确认已登录唯一的 Google 账号。'
-                    : '请打开具体对话核对登录账号。'
-                : '请打开对应网站以识别账号。'
-              : r.unbound
-                ? r.profile
-                  ? '如属于原账号，请关联原备份。若登录了其他账号，请按新账号开启。'
-                  : r.legacy
-                    ? '存在旧版备份，请先核对原代号。'
-                    : '确认开启后将备份到当前授权的印象笔记。'
-                : r.unassigned
-                  ? '旧版暂存记录尚未全部核对，已保留在本机。'
-                  : current && !sid
-                    ? '尚未识别到具体会话。'
-                    : ''),
+          : suggest
+            ? '原绑定已保留。DeepSeek 未提供完整账号信息，请确认后再核对本次对话。'
+            : manual
+              ? '网页未提供唯一账号标识。请核对当前对话所属的登录邮箱或手机，仅本次打开有效。'
+              : r.unknown
+                ? current
+                  ? !page.data
+                    ? '请刷新当前页面后重试。'
+                    : site === GOOGLE
+                      ? '请确认已登录唯一的 Google 账号。'
+                      : '请打开具体对话核对登录账号。'
+                  : '请打开对应网站以识别账号。'
+                : r.unbound
+                  ? r.profile
+                    ? '如属于原账号，请关联原备份。若登录了其他账号，请按新账号开启。'
+                    : r.legacy
+                      ? '存在旧版备份，请先核对原代号。'
+                      : '确认开启后将备份到当前授权的印象笔记。'
+                  : r.unassigned
+                    ? '旧版暂存记录尚未全部核对，已保留在本机。'
+                    : current && !sid
+                      ? '尚未识别到具体会话。'
+                      : ''),
     )
   }
   async function act(op: string, params: any = {}) {
@@ -157,17 +183,35 @@ function makeCard(site: Site) {
       }
       const now = await readPage()
       if (page.key !== now.key) throw Error('页面或登录账号已变化，请重新确认')
-      if (op === 'verify') {
-        const address = input('mail').value.trim().toLowerCase()
-        input('mail').value = ''
-        const phone = /^\+?\d{7,15}$/.test(address)
-        if (!phone && !/^[^\s@*•…]+@[\w.-]+\.[a-z]+$/i.test(address))
-          throw Error('请核对完整邮箱或手机号')
-        const login = {
-          account: await fingerprint((phone ? 'deepseek:phone:' : 'deepseek:email:') + address),
-          label: phone ? '•••• ' + address.slice(-4) : address[0] + '•••@' + address.split('@')[1],
+      if (op === 'verify' || op === 'resume') {
+        if (!now.data?.verificationId || now.data.sid !== now.sid || now.data.identity)
+          throw Error('请刷新当前对话页面再核对')
+        let login
+        if (op === 'resume') {
+          const r = await send({ ...request, op, owner: status.owner, ...status.saved })
+          if (r.fault || !r.login) throw Error(r.fault || '请重新核对账号')
+          login = r.login
+        } else {
+          const address = input('mail').value.trim().toLowerCase()
+          input('mail').value = ''
+          const phone = /^\+?\d{7,15}$/.test(address)
+          if (!phone && !/^[^\s@*•…]+@[\w.-]+\.[a-z]+$/i.test(address))
+            throw Error('请核对完整邮箱或手机号')
+          login = {
+            account: await fingerprint((phone ? 'deepseek:phone:' : 'deepseek:email:') + address),
+            label: phone ? '•••• ' + address.slice(-4) : address[0] + '•••@' + address.split('@')[1],
+          }
         }
-        if (!now.tabId || !(await chrome.tabs.sendMessage(now.tabId, { op, sid: now.sid, login })))
+        if (now.key !== (await readPage()).key) throw Error('页面已变化，请重新核对账号')
+        if (
+          !now.tabId ||
+          !(await chrome.tabs.sendMessage(now.tabId, {
+            op: 'verify',
+            sid: now.sid,
+            verificationId: now.data.verificationId,
+            login,
+          }))
+        )
           throw Error('请重新打开对话')
         return
       }
@@ -223,6 +267,15 @@ function makeCard(site: Site) {
     }
   }
   el('grant').onclick = () => void act('grant')
+  el('resume').onclick = () => void act('resume')
+  el('other').onclick = () => {
+    if (busy) return
+    enteringOther = !enteringOther
+    input('mail').value = ''
+    text('report', '')
+    paint(status)
+    if (enteringOther) input('mail').focus()
+  }
   el('adopt').onclick = () => {
     if (confirm('请核对当前账号与原代号，确认这台浏览器旧版暂存的 DeepSeek 任务都属于该账号？'))
       void act('adopt')
@@ -247,6 +300,7 @@ function makeCard(site: Site) {
     async update(p: Page, reset: boolean, i: number) {
       const current = site === p.site
       if (reset) {
+        enteringOther = false
         card.open = current
         card.classList.toggle('active', current)
         show('current', current)

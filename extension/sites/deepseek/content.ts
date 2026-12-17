@@ -70,6 +70,11 @@ function install() {
   if (win.__webChatBackup) return
   win.__webChatBackup = true
   let manual: { sid: string; login: Login } | undefined
+  let verificationId = crypto.randomUUID()
+  function resetVerification() {
+    manual = undefined
+    verificationId = crypto.randomUUID()
+  }
   let priorAccount = ''
   async function current() {
     const found = await login('deepseek')
@@ -377,7 +382,7 @@ function install() {
   function schedule() {
     if (!chrome.runtime?.id) return
     if (observed !== session()) {
-      manual = undefined
+      resetVerification()
       observed = session()
       phase = '等待识别会话'
     }
@@ -394,11 +399,9 @@ function install() {
       2100,
     )
   }
-  window.addEventListener('pagehide', () => {
-    manual = undefined
-  })
+  window.addEventListener('pagehide', resetVerification)
   window.addEventListener('storage', () => {
-    manual = undefined
+    resetVerification()
     schedule()
   })
   window.addEventListener('popstate', schedule)
@@ -423,11 +426,20 @@ function install() {
   })
   chrome.runtime.onMessage.addListener((m, _s, reply) => {
     if (m.op === 'identity') {
-      void current().then((identity) => reply({ identity, sid: session(), phase, manual: !!manual }))
+      void current().then((identity) =>
+        reply({ identity, sid: session(), phase, manual: !!manual, verificationId }),
+      )
       return true
     }
-    if (m.op === 'verify' && session() && m.sid === session() && m.login) {
+    if (
+      m.op === 'verify' &&
+      session() &&
+      m.sid === session() &&
+      m.verificationId === verificationId &&
+      m.login
+    ) {
       manual = { sid: session()!, login: m.login }
+      phase = '正在核对备份'
       last = ''
       schedule()
       reply(true)

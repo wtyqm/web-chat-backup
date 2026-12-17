@@ -26,7 +26,7 @@
           <div class="inside">
             <section data-id="session"><small>当前会话</small><strong data-id="state"></strong></section>
             <div class="line"><span data-id="accountTitle"></span><b data-id="account"></b></div>
-            <div class="line"><span>本机待传</span><b data-id="pending"></b></div>
+            <div class="line" data-id="pendingRow"><span>本机待传</span><b data-id="pending"></b></div>
             <label data-id="autoRow"
               >自动备份<input type="checkbox" data-id="auto" role="switch"
             /></label>
@@ -35,6 +35,8 @@
             /></label>
             <p data-id="hint" class="note"></p>
             <button data-id="grant">授权访问此站点</button>
+            <button data-id="resume"></button>
+            <button data-id="other">使用其他账号</button>
             <form data-id="verify">
               <label
                 >仅核对本次对话<input

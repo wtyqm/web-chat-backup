@@ -31,7 +31,7 @@ const ctx = await chromium.launchPersistentContext(path.join(root, 'profile'), {
 try {
   const session = await ctx.browser().newBrowserCDPSession()
   const { id } = await session.send('Extensions.loadUnpacked', { path: ext })
-  const p = await ctx.newPage()
+  let p = await ctx.newPage()
   const ds = 'https://chat.deepseek.com/'
   const ai = 'https://www.google.com/search?udm=50&mtid=thread-first'
   const html =
@@ -40,7 +40,9 @@ try {
     r.fulfill({
       contentType: 'text/html; charset=utf-8',
       body: r.request().url().startsWith(ds)
-        ? html
+        ? r.request().url().includes('manual-case')
+          ? html.slice(html.indexOf('<div'))
+          : html
         : '<button aria-label="Google Account: Tester (tester@example.com)">G</button>',
     }),
   )
@@ -225,6 +227,111 @@ try {
   await p.evaluate(() => history.pushState({}, '', '/a/chat/s/third-conversation'))
   await visible(field('verify'))
   assert.equal(await sw.evaluate(() => captures.length), 1)
+
+  // A manually confirmed phone survives in the binding, not in the page after it closes.
+  const manualUrl = ds + 'a/chat/s/manual-case'
+  await go(manualUrl)
+  await visible(field('verify'))
+  await field('mail').fill('15500001234')
+  await field('verify').locator('button').click()
+  await visible(field('first'))
+  await field('first').click()
+  await visible(field('auto'))
+  await p.waitForTimeout(3200)
+  const before = await sw.evaluate(() => ({
+    captures: captures.length,
+    binds: calls.filter(([op]) => op === 'bind').length,
+    scope: calls.filter(([op]) => op === 'commit').at(-1)?.[3],
+  }))
+  assert.equal(before.captures, 2)
+  await p.close()
+  p = await ctx.newPage()
+  await go(manualUrl)
+  await visible(field('session'))
+  await p.waitForTimeout(2600)
+  assert.equal(await sw.evaluate(() => captures.length), before.captures)
+  assert.equal(await field('auto').isVisible(), false)
+  assert.equal(
+    await field('resume').isVisible(),
+    true,
+    'reopened tab must offer explicit masked confirmation',
+  )
+  assert.match(await field('resume').innerText(), /1234/)
+  assert.equal(await field('mail').inputValue(), '')
+  assert.equal(
+    await ui.evaluate(async () =>
+      JSON.stringify(await chrome.storage.local.get()).includes('15500001234'),
+    ),
+    false,
+  )
+  await ui.screenshot({ path: path.join(dir, 'reopen.png'), fullPage: true })
+  await field('resume').click()
+  await visible(field('auto'))
+  await p.waitForTimeout(3200)
+  assert.equal(await sw.evaluate(() => captures.length), before.captures + 1)
+  assert.equal(await sw.evaluate(() => calls.filter(([op]) => op === 'bind').length), before.binds)
+  assert.equal(
+    await sw.evaluate(() => calls.filter(([op]) => op === 'commit').at(-1)?.[3]),
+    before.scope,
+  )
+  await field('auto').click()
+  await wait(() => document.querySelector('#deepseek [data-id=summary]').textContent.includes('已关闭'))
+  await go(manualUrl)
+  await visible(field('resume'))
+  await field('resume').click()
+  await visible(field('auto'))
+  assert.equal(await field('auto').isChecked(), false)
+  await p.waitForTimeout(3200)
+  assert.equal(await sw.evaluate(() => captures.length), before.captures + 1)
+  await go(manualUrl)
+  await visible(field('resume'))
+  await field('other').click()
+  await visible(field('verify'))
+  await field('mail').fill('15500005678')
+  await field('verify').locator('button').click()
+  await visible(field('first'))
+  assert.match(await field('account').innerText(), /5678/)
+  assert.equal(await field('resume').isVisible(), false)
+  // A stale click after a reload must not select the previous document's identity.
+  await go(manualUrl)
+  await visible(field('resume'))
+  const oldPage = await ui.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+    return chrome.tabs.sendMessage(tab.id, { op: 'identity' })
+  })
+  assert.ok(oldPage.verificationId)
+  await p.reload()
+  const afterReload = await ui.evaluate(async (old) => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+    await chrome.tabs
+      .sendMessage(tab.id, {
+        op: 'verify',
+        sid: old.sid,
+        verificationId: old.verificationId,
+        login: { account: 'a'.repeat(64), label: '•••• 1234' },
+      })
+      .catch(() => {})
+    return chrome.tabs.sendMessage(tab.id, { op: 'identity' })
+  }, oldPage)
+  assert.notEqual(afterReload.verificationId, oldPage.verificationId)
+  assert.equal(afterReload.identity, undefined)
+  // Two different registered phones with the same last four digits are not distinguishable.
+  await sw.evaluate(async () => {
+    const saved = Object.values(await chrome.storage.local.get()).find((b) => b?.label === '•••• 1234')
+    const account = 'f'.repeat(64)
+    await chrome.storage.local.set({
+      ['binding:' + saved.owner + ':deepseek:' + account]: { ...saved, account, scope: 'e'.repeat(64) },
+    })
+  })
+  await ui.reload()
+  await visible(field('verify'))
+  assert.equal(await field('resume').isVisible(), false)
+  await go(ds + 'a/chat/s/auto-case')
+  await visible(field('auto'))
+  assert.equal(await field('resume').isVisible(), false)
+  console.log(
+    'PASS DeepSeek manual reopen, scope reuse, no silent capture, off, different account, automatic ID',
+  )
   assert.deepEqual(errors, [])
   console.log(
     'PASS popup: first consent, queue-only retry, remote disable, layout, 13+3 isolation, persistent ZIP outcomes, off/inspect, switch, unknown',
