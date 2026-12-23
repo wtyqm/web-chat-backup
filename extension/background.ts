@@ -365,6 +365,8 @@ async function fromPage(m: any, sender: chrome.runtime.MessageSender) {
   if (off) return { enabled: false, phase: '当前会话已暂停' }
   const inspect = !b.on
   if (m.op === 'enabled') return { enabled: true, inspect, scope: b.scope }
+  if (m.op === 'thumbnail' && site === GOOGLE && !inspect && m.scope === b.scope)
+    return rpc({ ...routeOf(b), op: 'thumbnail', url: m.url })
   if (m.op === 'blob') {
     if (inspect || m.scope !== b.scope || typeof m.data !== 'string' || m.data.length > 2000000)
       throw Error('无效附件分块')

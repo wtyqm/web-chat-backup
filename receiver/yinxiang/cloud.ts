@@ -1,7 +1,7 @@
 import Evernote from 'evernote'
 const { Types, NoteStore } = Evernote
 import { NoteStoreClient, UserStoreClient } from 'evernote/lib/stores.js'
-import { hash, merge, keyFor, promptKey, mergeGoogleSources } from '../merge.ts'
+import { googleText, hash, merge, keyFor, promptKey, mergeGoogleSources } from '../merge.ts'
 import { wrap, unpack, render, mime } from './format.ts'
 import { check, type Snapshot } from '../../contracts/model.ts'
 import { randomUUID } from 'node:crypto'
@@ -56,8 +56,7 @@ function validateRegistry(r: Registry, google: boolean) {
   for (const [id, slot] of Object.entries(r.entries)) {
     if (!key(id) || !record(slot)) throw Error('会话索引格式错误')
     if (slot.guid) {
-      if (typeof slot.guid !== 'string' || slot.owner || seen.has(slot.guid))
-        throw Error('会话归属冲突')
+      if (typeof slot.guid !== 'string' || slot.owner || seen.has(slot.guid)) throw Error('会话归属冲突')
       seen.add(slot.guid)
     } else if (!slot.owner || typeof slot.owner !== 'string' || !Number.isSafeInteger(slot.time))
       throw Error('会话同步标记异常')
@@ -164,7 +163,7 @@ function inspectedStatus(note: any, old: Snapshot, incoming: Snapshot) {
       const n = long.messages[start + i]
       return (
         n.role === m.role &&
-        n.text === m.text &&
+        (old.site === 'google-ai-mode' ? googleText(n) === googleText(m) : n.text === m.text) &&
         n.state === m.state &&
         (!m.id || !n.id || m.id === n.id)
       )
@@ -198,6 +197,25 @@ function inspectedStatus(note: any, old: Snapshot, incoming: Snapshot) {
   for (let i = 0; i < short.messages.length; i++) {
     const stored = a[short === old ? i : start + i].files
     const visible = b[short === old ? start + i : i].files
+    if (old.site === 'google-ai-mode') {
+      const current = b[short === old ? start + i : i]
+      if (
+        !stored.length &&
+        current.role === 'assistant' &&
+        current.text.split('\n\n').includes('\\[图片\\]')
+      )
+        return '正文已备份，附件不全'
+      if (
+        visible.some(
+          (f) =>
+            !stored.some((x) =>
+              f.sha ? x.sha === f.sha : ((f.id && f.id === x.id) || x.name === f.name) && x.sha,
+            ),
+        )
+      )
+        return '正文已备份，附件不全'
+      continue
+    }
     if (
       visible.length !== stored.length ||
       visible.some((f, j) => f.name !== stored[j].name || f.sha !== stored[j].sha)
@@ -346,8 +364,7 @@ export class Cloud {
   async account(id: string, update?: Account): Promise<{ binding?: Account; legacy: boolean }> {
     if (
       !digest(id) ||
-      (update !== undefined &&
-        (!validAccount(update, 0) || update.revision === Number.MAX_SAFE_INTEGER))
+      (update !== undefined && (!validAccount(update, 0) || update.revision === Number.MAX_SAFE_INTEGER))
     )
       throw Error('账号绑定参数异常')
     const opened = await this.destination(update?.revision === 0, true)

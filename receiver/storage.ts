@@ -90,6 +90,24 @@ export class Queue {
   insert(s: Snapshot, blobs: Map<string, Buffer>, rid: string = randomUUID()) {
     check(s)
     if (s.site !== this.site) throw Error('站点队列不匹配')
+    if (s.site === 'google-ai-mode') {
+      const refs = new Set<string>()
+      for (const m of s.messages)
+        for (const f of m.files) {
+          if (s.source !== 'web' || f.md5) throw Error('Google 附件来源异常')
+          if (!f.sha) continue
+          const body = blobs.get(f.sha)
+          const signature = f.mime === 'image/png' ? '89504e470d0a1a0a' : 'ffd8ff'
+          if (
+            !body ||
+            body.length !== f.size ||
+            body.toString('hex', 0, signature.length / 2) !== signature
+          )
+            throw Error('Google 图片校验失败')
+          refs.add(f.sha)
+        }
+      if (refs.size !== blobs.size) throw Error('Google 图片与问答不匹配')
+    }
     for (const [sha, buf] of blobs) {
       if (hash(buf) !== sha || buf.length > MAX_FILE) throw Error('附件校验失败')
       this.db.prepare('INSERT OR IGNORE INTO blobs VALUES(?,?)').run(sha, buf)

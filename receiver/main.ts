@@ -370,7 +370,7 @@ async function main() {
       bound: !!q.binding(),
       pending: q.status().pending,
     })
-  } else if (cli === '--status') console.log({ receiver: '0.4.0', ...setup().status() })
+  } else if (cli === '--status') console.log({ receiver: '0.5.0', ...setup().status() })
   else if (cli === '--drain') {
     const q = setup(),
       stats: Record<string, number> = {}

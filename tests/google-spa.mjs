@@ -1,5 +1,6 @@
 import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -93,10 +94,51 @@ try {
   const next = await out(2)
   assert.equal(next.sid, first.sid)
   assert.equal(next.messages.length, 4)
+  // Changing only a gallery must trigger capture. Normal text omits buttons.
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 100
+    canvas.height = 80
+    const ctx = canvas.getContext('2d')
+    const add = (target, color, width = 100, hidden = false) => {
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, 100, 80)
+      const button = document.createElement('button')
+      const img = new Image(width, 80)
+      img.src = canvas.toDataURL()
+      button.hidden = hidden
+      button.append(img)
+      target.append(button)
+    }
+    const [a, b] = document.querySelectorAll('p')
+    add(a, 'red')
+    add(a, 'red')
+    add(a, 'green', 16)
+    add(a, 'black', 100, true)
+    add(b, 'blue')
+  })
+  const photos = await out(3)
+  assert.deepEqual(
+    photos.messages.map((m) => m.files.length),
+    [0, 1, 0, 1],
+  )
+  assert.deepEqual(
+    photos.messages.map((m) => m.text),
+    next.messages.map((m) => m.text),
+  )
+  const blobs = await sw.evaluate(() => globalThis.lastBlobs)
+  assert.equal(Object.keys(blobs).length, 2)
+  for (const f of photos.messages.flatMap((m) => m.files)) {
+    const bytes = Buffer.from(blobs[f.sha], 'base64')
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), f.sha)
+    assert.equal(bytes.length, f.size)
+    assert.equal(f.mime, 'image/png')
+  }
+  assert.doesNotMatch(JSON.stringify(photos), /data:image/)
   await page.evaluate((u) => history.pushState({}, '', u), url('thread-02'))
-  await out(2)
+  await out(3)
   await page.evaluate((body) => (document.body.innerHTML = body), html('thread-02', test))
-  const other = await out(3)
+  const other = await out(4)
   await page.evaluate((u) => {
     history.pushState({}, '', u)
     const main = document.querySelector('main')
@@ -104,7 +146,7 @@ try {
     main.replaceWith(main.cloneNode(true))
     document.body.insertAdjacentHTML('beforeend', '<aside hidden id="BAyyLethread-03"></aside>')
   }, url('thread-03'))
-  await out(3)
+  await out(4)
   await page.evaluate(
     ([u, body]) => {
       history.replaceState({}, '', u)
@@ -115,7 +157,7 @@ try {
   assert.notEqual(other.sid, first.sid)
   await bind(panel, site, 'other@example.com')
   await page.goto(url('thread-01'))
-  await out(4)
+  await out(5)
   await page.evaluate(() =>
     document
       .querySelector('button')
@@ -125,7 +167,7 @@ try {
     (body) => document.querySelector('main').insertAdjacentHTML('beforeend', body),
     row('private', 'no'),
   )
-  await out(4)
+  await out(5)
   await panel.evaluate((x) => chrome.runtime.sendMessage(x), {
     ...route,
     op: 'pause',
@@ -134,9 +176,9 @@ try {
     off: true,
   })
   await page.goto(url('thread-01'))
-  await out(4)
+  await out(5)
   console.log(
-    'PASS Google search exclusion, history, stream, follow-up, stale DOM, same first question, account change, pause',
+    'PASS Google search exclusion, history, stream, follow-up, late images, stale DOM, same first question, account change, pause',
   )
 } finally {
   await ctx.close()

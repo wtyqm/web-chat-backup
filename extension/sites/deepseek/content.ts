@@ -1,4 +1,5 @@
 import { accountControls, login, type Login } from '../../identity.ts'
+import { stageBlobs } from '../../attachments.ts'
 import Turndown from 'turndown'
 import { gfm } from 'turndown-plugin-gfm'
 import { MAX_FILE, type Snapshot, type Message, type FileRef } from '../../../contracts/model.ts'
@@ -357,25 +358,12 @@ function install() {
       return
     }
     phase = '正在提交当前会话'
-    const encoded = JSON.stringify(blobs)
-    const chunks: string[] = []
-    if (!access.inspect && encoded.length > 2000000) {
-      const ticket = crypto.randomUUID()
-      for (let i = 0; i < encoded.length; i += 2000000) {
-        const key = 'piece:' + ticket + ':' + chunks.length
-        const ok = await chrome.runtime.sendMessage({
-          op: 'blob',
-          single,
-          account,
-          scope: access.scope,
-          sid,
-          key,
-          data: encoded.slice(i, i + 2000000),
-        })
-        if (!ok?.enabled) throw Error('附件传输中断')
-        chunks.push(key)
-      }
-    }
+    const transfer = await stageBlobs(access.inspect ? {} : blobs, {
+      single,
+      account,
+      scope: access.scope,
+      sid,
+    })
     if (rev !== revision || sid !== session()) return
     const latest = await current()
     if (latest?.account !== account || latest?.single !== single || rev !== revision) return
@@ -387,8 +375,7 @@ function install() {
       inspect: access.inspect,
       scope: access.scope,
       snapshot,
-      blobs: chunks.length ? {} : blobs,
-      chunks,
+      ...transfer,
     })
     if (res?.fault) throw Error('保存待重试')
     if (res?.enabled && rev === revision) {

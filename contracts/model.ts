@@ -1,3 +1,4 @@
+import { googleImageLimit } from './google.ts'
 export type FileRef = {
   name: string
   size?: number
@@ -59,7 +60,20 @@ export function check(s: Snapshot) {
       s.messages.length % 2 ||
       s.messages.some(
         (m, i) =>
-          m.role !== (i % 2 ? 'assistant' : 'user') || !m.text?.trim() || m.files?.some((f) => f.sha),
+          m.role !== (i % 2 ? 'assistant' : 'user') ||
+          !m.text?.trim() ||
+          m.files?.some(
+            (f) =>
+              f.sha &&
+              (!Number.isSafeInteger(f.size) ||
+                !f.size ||
+                f.size < 0 ||
+                f.size > googleImageLimit ||
+                !(
+                  (f.mime === 'image/png' && f.name.endsWith('.png')) ||
+                  (f.mime === 'image/jpeg' && f.name.endsWith('.jpg'))
+                )),
+          ),
       ))
   )
     throw Error('Google 会话不完整')

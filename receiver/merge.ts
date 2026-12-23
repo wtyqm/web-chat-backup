@@ -1,6 +1,6 @@
 import type { FileRef, Message, Snapshot } from '../contracts/model.ts'
 import { createHash } from 'node:crypto'
-import { cleanPrompt } from '../contracts/google.ts'
+import { cleanPrompt, googleAnswer } from '../contracts/google.ts'
 export const hash = (s: string | Buffer, alg = 'sha256') => createHash(alg).update(s).digest('hex')
 export const keyFor = (scope: string, s: Snapshot) =>
   hash(JSON.stringify([scope, s.site, s.sid])).slice(0, 40)
@@ -57,6 +57,21 @@ function corresponding(x: string, y: string) {
   for (let i = 0; i <= shorter.length - 10; i++) if (grams.has(shorter.slice(i, i + 10))) matches++
   return matches >= 0.7 * (shorter.length - 9)
 }
+export function googleText(m: Message) {
+  return m.role === 'assistant' ? googleAnswer(m.text) : m.text
+}
+// Transfer only files for aligned messages. Keep cloud metadata on replay and
+// never give sync's mutable upload bookkeeping a reference to the input.
+function supplement(base: Message, extra: Message, extend = false): Message {
+  const files = structuredClone(base.files)
+  for (const f of extra.files) {
+    if (f.sha && files.some((x) => x.sha === f.sha)) continue
+    const i = files.findIndex((x) => x.name === f.name || (f.id && x.id === f.id))
+    if (i >= 0 && !files[i].sha && f.sha) files[i] = structuredClone(f)
+    else if (i < 0 || f.sha) files.push(structuredClone(f))
+  }
+  return { ...(extend ? extra : base), files }
+}
 export function mergeGoogleSources(old: Snapshot, incoming: Snapshot) {
   if (
     old.site !== 'google-ai-mode' ||
@@ -71,8 +86,8 @@ export function mergeGoogleSources(old: Snapshot, incoming: Snapshot) {
   const a = old.messages,
     b = incoming.messages
   for (let i = 0; i < Math.min(a.length, b.length); i++) {
-    const x = a[i].text,
-      y = b[i].text
+    const x = googleText(a[i]),
+      y = googleText(b[i])
     if (
       i % 2 === 0
         ? x.normalize().replace(/\s+/g, ' ').trim() !== y.normalize().replace(/\s+/g, ' ').trim()
@@ -80,8 +95,13 @@ export function mergeGoogleSources(old: Snapshot, incoming: Snapshot) {
     )
       throw Error('Google 导出问答不一致，待核对')
   }
-  if (a.length >= b.length) return old
-  return { ...old, messages: [...a, ...b.slice(a.length)], partial: !!incoming.partial }
+  const messages = a.map((m, i) => (b[i] ? supplement(m, b[i]) : m))
+  if (a.length >= b.length) return { ...old, messages }
+  return {
+    ...old,
+    messages: [...messages, ...structuredClone(b.slice(a.length))],
+    partial: !!incoming.partial,
+  }
 }
 // Align a loaded window with a full transcript. A detached window never erases a known prefix.
 export function merge(old: Snapshot | undefined, incoming: Snapshot): Snapshot {
@@ -106,11 +126,17 @@ export function merge(old: Snapshot | undefined, incoming: Snapshot): Snapshot {
         (m, i) =>
           m.role === long[i].role &&
           (i === short.length - 1
-            ? long[i].text.length > m.text.length && long[i].text.startsWith(m.text)
-            : m.text === long[i].text),
+            ? googleText(long[i]).length > googleText(m).length &&
+              googleText(long[i]).startsWith(googleText(m))
+            : googleText(m) === googleText(long[i])),
       )
-    if (completes(a, b)) return { ...incoming, partial: !!incoming.partial }
-    if (completes(b, a)) return old
+    if (completes(a, b))
+      return {
+        ...incoming,
+        messages: b.map((m, i) => (a[i] ? supplement(a[i], m, i === a.length - 1) : structuredClone(m))),
+        partial: !!incoming.partial,
+      }
+    if (completes(b, a)) return { ...old, messages: a.map((m, i) => (b[i] ? supplement(m, b[i]) : m)) }
     // Fix 0.2.0 wrappers only with a verified prompt and an identical clean answer.
     if (
       a.length === 2 &&
@@ -129,20 +155,36 @@ export function merge(old: Snapshot | undefined, incoming: Snapshot): Snapshot {
         b[1],
       )
     )
-      return { ...incoming, partial: false }
-    // Only extend a verified sequence. A stale tab must never truncate the cloud copy.
-    const includesAt = (whole: Message[], part: Message[], start: number) =>
-      part.every((m, i) => whole[start + i]?.role === m.role && whole[start + i].text === m.text)
-    const fits = (whole: Message[], part: Message[], partial?: boolean) =>
-      includesAt(whole, part, 0) ||
-      (partial && whole.some((_, i) => i % 2 === 0 && includesAt(whole, part, i)))
-    if (a.length >= b.length && fits(a, b, incoming.partial))
-      return { ...old, partial: !!old.partial && (b.length !== a.length || !!incoming.partial) }
-    if (b.length > a.length && fits(b, a, old.partial))
       return {
         ...incoming,
-        messages: includesAt(b, a, 0) ? [...a, ...b.slice(a.length)] : b,
-        partial: !!old.partial && !!incoming.partial,
+        messages: b.map((m, i) => (a[i] ? supplement(a[i], m, true) : structuredClone(m))),
+        partial: false,
+      }
+    // Only extend a verified sequence. A stale tab must never truncate the cloud copy.
+    const includesAt = (whole: Message[], part: Message[], start: number) =>
+      part.every(
+        (m, i) => whole[start + i]?.role === m.role && googleText(whole[start + i]) === googleText(m),
+      )
+    const keep = a.length >= b.length
+    const [whole, part] = keep ? [a, b] : [b, a]
+    const partial = keep ? incoming.partial : old.partial
+    let start = -1
+    for (let i = 0; i <= whole.length - part.length; i += 2) {
+      if (includesAt(whole, part, i)) {
+        if (start >= 0 && part.some((m) => m.files.length)) throw Error('Google 图片轮次不唯一，待核对')
+        if (start < 0) start = i
+      }
+      if (!partial) break
+    }
+    if (start >= 0)
+      return {
+        ...(keep ? old : incoming),
+        messages: whole.map((m, i) => {
+          const other = part[i - start]
+          if (!other) return structuredClone(m)
+          return keep ? supplement(m, other) : supplement(other, m)
+        }),
+        partial: !!old.partial && ((keep && b.length !== a.length) || !!incoming.partial),
       }
     throw Error('Google 历史片段不一致，待核对')
   }

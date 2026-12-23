@@ -3,6 +3,7 @@ import { marked } from 'marked'
 import sanitize from 'sanitize-html'
 import type { Snapshot, FileRef } from '../../contracts/model.ts'
 import { hash } from '../merge.ts'
+import { googleAnswer } from '../../contracts/google.ts'
 export const xml = (s: string) =>
   s
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/gu, '')
@@ -111,7 +112,7 @@ export function render(s: Snapshot, k: string) {
           return (
             heading +
             (m.state ? '<div>状态 · ' + xml(m.state) + '</div>' : '') +
-            markdown(m.text) +
+            markdown(google && m.role === 'assistant' && m.files.length ? googleAnswer(m.text) : m.text) +
             m.files.map(renderFile).join('')
           )
         })

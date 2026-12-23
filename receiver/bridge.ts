@@ -4,6 +4,43 @@ import { identityKey, legacyScope, pinAccount, resolveAccount, validHash } from 
 import { hash, keyFor } from './merge.ts'
 import { check, type Snapshot } from '../contracts/model.ts'
 import type { Queue } from './storage.ts'
+import { thumbnail } from '../contracts/google.ts'
+
+// Chrome native messaging limits replies to 1 MiB including base64 and JSON.
+// Never put a signed thumbnail URL in the queue, note or diagnostic messages.
+export async function readThumbnail(url: string) {
+  if (!thumbnail(url)) return {}
+  const max = 700 * 1024
+  try {
+    const response = await fetch(url, {
+      credentials: 'omit',
+      redirect: 'error',
+      signal: AbortSignal.timeout(4000),
+      headers: { accept: 'image/png,image/jpeg,image/webp,image/gif' },
+    })
+    const mime = response.headers.get('content-type')?.split(';')[0]
+    if (
+      !response.ok ||
+      !response.body ||
+      !mime ||
+      !/^image\/(png|jpeg|webp|gif)$/.test(mime) ||
+      Number(response.headers.get('content-length')) > max
+    ) {
+      await response.body?.cancel()
+      return {}
+    }
+    const parts: Uint8Array[] = []
+    let size = 0
+    for await (const chunk of response.body) {
+      size += chunk.length
+      if (size > max) return {}
+      parts.push(chunk)
+    }
+    return { image: 'data:' + mime + ';base64,' + Buffer.concat(parts).toString('base64') }
+  } catch {
+    return {}
+  }
+}
 
 export type Config = { account: string; profile: string; automatic?: boolean }
 type Site = Snapshot['site']
@@ -88,6 +125,7 @@ export class Bridge {
     const q = this.openQueue(site, m.scope)
     pinAccount(q, id)
     if (google) q.verifyGoogleAccount(m.account)
+    if (google && m.op === 'thumbnail') return { response: await readThumbnail(m.url) }
     if (m.op === 'inspectPart' || m.op === 'inspect') {
       for (const [key, v] of this.inspections) if (v.expires < Date.now()) this.inspections.delete(key)
       if (typeof m.t !== 'string' || !/^[-\w]{10,80}$/.test(m.t)) throw Error('会话核对标识无效')

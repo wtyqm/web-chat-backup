@@ -1,3 +1,34 @@
+// Legacy captures may have serialized a gallery as standalone escaped labels.
+// Ignore only that presentation and the failure banner directly above a Google map.
+export function googleAnswer(text: string) {
+  return (
+    text
+      .replace(/(^|\n\n)Something went wrong\.\n\n(?=Map data ©\d{4} Google)/g, '$1')
+      .split('\n\n')
+      .filter((part) => part !== '\\[图片\\]')
+      .join('\n\n') || text
+  )
+}
+
+export const googleImageLimit = 4 * 1024 * 1024
+export function thumbnail(src: string) {
+  if (typeof src !== 'string' || src.length > 4096) return false
+  try {
+    const u = new URL(src)
+    return (
+      u.protocol === 'https:' &&
+      !u.port &&
+      !u.username &&
+      !u.password &&
+      ((u.pathname === '/images' &&
+        (u.hostname === 'www.google.com' || /^encrypted-tbn[0-3]\.gstatic\.com$/.test(u.hostname))) ||
+        /^lh[3-6]\.googleusercontent\.com$/.test(u.hostname))
+    )
+  } catch {
+    return false
+  }
+}
+
 // Google history may render an accessibility echo immediately followed by a time.
 // Try both clock widths: the question itself may end in a digit.
 export function cleanPrompt(text: string) {

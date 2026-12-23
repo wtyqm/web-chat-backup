@@ -1,4 +1,6 @@
 import { login } from '../../identity.ts'
+import { stageBlobs } from '../../attachments.ts'
+import { photos, attach, type Gallery } from './images.ts'
 import Turndown from 'turndown'
 import { cleanPrompt } from '../../../contracts/google.ts'
 import { gfm } from 'turndown-plugin-gfm'
@@ -46,7 +48,7 @@ function clean(el: HTMLElement, answer = false) {
     .replace(/\n\nCopied to clipboardFailed to copy to clipboard\.[\s\S]*$/, '')
     .trim()
 }
-function extract(root: HTMLElement) {
+function extract(root: HTMLElement, gallery: Gallery) {
   let questions = items(root, prompts)
   const answers = outer(items(root, replies))
   const streams = outer(items(root, '[data-streaming-container]'))
@@ -77,8 +79,13 @@ function extract(root: HTMLElement) {
       .map((a) => clean(a, true))
       .filter(Boolean)
       .join('\n\n')
-    if (!question || !text) return []
-    result.push({ role: 'user', text: question, files: [] }, { role: 'assistant', text, files: [] })
+    const images = photos(reply, visible)
+    if (!question || (!text && !images.length)) return []
+    const user: Message = { role: 'user', text: question, files: [] }
+    const answer: Message = { role: 'assistant', text: text || '[图片]', files: [] }
+    gallery.set(user, photos([q], visible))
+    gallery.set(answer, images)
+    result.push(user, answer)
   }
   return result
 }
@@ -179,7 +186,8 @@ function install() {
         pending = ''
         return
       }
-      const turns = areas.map(extract)
+      const gallery: Gallery = new Map()
+      const turns = areas.map((area) => extract(area, gallery))
       if (turns.some((t) => !t.length)) {
         phase = '等待完整问答'
         pending = ''
@@ -197,6 +205,9 @@ function install() {
         }
       }
       const body = await fingerprint(JSON.stringify(messages))
+      const media = await fingerprint(
+        JSON.stringify([...gallery.values()].map((list) => list.map((p) => [p.src, p.ready]))),
+      )
       if (previousId !== id && previousRoot === areas[0] && previousBody === body) {
         phase = '等待切换完成'
         pending = ''
@@ -211,6 +222,7 @@ function install() {
         ':' +
         id +
         body +
+        media +
         String(
           !!main.querySelector(
             '[data-partial=true],[aria-label="Load earlier messages"],[aria-label*="加载更早"]',
@@ -229,6 +241,18 @@ function install() {
       }
       if (Date.now() - stableSince < 3000) return
       if (location.href !== url || (await currentAccount()) !== account) return
+      const route = { account, sid: id, scope: access.scope }
+      phase = '正在处理配图'
+      const blobs = await attach(gallery, route, access.inspect)
+      const transfer = await stageBlobs(blobs, route)
+      if (
+        location.href !== url ||
+        !prompt.isConnected ||
+        areas.some((a) => !a.isConnected) ||
+        (await currentAccount()) !== account ||
+        items(main, busy).length
+      )
+        return
       const snapshot: Snapshot = {
         site: GOOGLE,
         sid: id,
@@ -245,6 +269,7 @@ function install() {
         account,
         sid: id,
         snapshot,
+        ...transfer,
         inspect: access.inspect,
         scope: access.scope,
       })
@@ -286,8 +311,24 @@ function install() {
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ['aria-busy', 'aria-hidden', 'aria-label', 'data-session-thread-id'],
+    attributeFilter: [
+      'aria-busy',
+      'aria-hidden',
+      'aria-label',
+      'data-session-thread-id',
+      'src',
+      'srcset',
+      'data-src',
+      'data-iurl',
+    ],
   })
+  document.addEventListener(
+    'load',
+    (e) => {
+      if (e.target instanceof HTMLImageElement) dirty = true
+    },
+    true,
+  )
   const timer = setInterval(() => {
     if (!chrome.runtime?.id) {
       clearInterval(timer)

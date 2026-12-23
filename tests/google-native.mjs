@@ -39,8 +39,11 @@ try {
   const st = await rpc({ op: 'status', site, profile, account })
   assert.ok(st.google && st.scope)
   const route = { site, profile, scope: st.scope, account }
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFoQAAAAASUVORK5CYII=', 'base64')
+  const photo = { name: '配图-1.png', mime: 'image/png', size: png.length, sha: hash(png) }
   const bytes = Buffer.from(
     JSON.stringify({
+      blobs: { [photo.sha]: png.toString('base64') },
       snapshot: {
         site,
         sid,
@@ -48,7 +51,7 @@ try {
         source: 'web',
         messages: [
           { role: 'user', text: 'q', files: [] },
-          { role: 'assistant', text: 'a', files: [] },
+          { role: 'assistant', text: 'a', files: [photo] },
         ],
       },
     }),
@@ -67,6 +70,9 @@ try {
   assert.equal((await rpc(commit)).pending, 1)
   assert.equal((await rpc(commit)).pending, 1)
   assert.equal((await rpc({ ...route, op: 'status', sid })).waiting, true)
+  const google = new Queue(join(data, route.scope + '.sqlite'), route.scope, site)
+  assert.deepEqual(google.blob(photo.sha),png)
+  google.db.close()
   assert.equal((await rpc({ op: 'status', sid })).pending, 0)
   assert.equal((await rpc({ op: 'status', site, profile: 'other', sid, account })).pending, 0)
   assert.equal((await rpc({ ...route, op: 'status', account: 'b'.repeat(64) })).ok, false)

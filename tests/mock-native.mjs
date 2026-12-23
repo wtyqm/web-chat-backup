@@ -33,9 +33,10 @@ export function mockNative() {
         if (m.op === 'bind' || m.op === 'lookup') reply.binding = bindings.get(key)
         if (m.op === 'part') packets.set(m.t, (packets.get(m.t) || '') + atob(m.data))
         if (m.op === 'commit') {
-          const s = JSON.parse(
+          const { snapshot: s, blobs } = JSON.parse(
             new TextDecoder().decode(Uint8Array.from(packets.get(m.t), (s) => s.charCodeAt(0))),
-          ).snapshot
+          )
+          globalThis.lastBlobs = blobs
           captures.push(s)
           receipts.set(m.scope + ':' + s.sid, { status: '已同步', n: s.messages.length / 2 })
         }
