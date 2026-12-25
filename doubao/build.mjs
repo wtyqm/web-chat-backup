@@ -2,19 +2,20 @@ import { build } from 'esbuild'
 import path from 'node:path'
 import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
-const dir = path.resolve('../.codex_tmp/20261216-doubao/package')
+const dir = path.resolve(process.env.WCB_DOUBAO_OUT || '../.codex_tmp/20261216-doubao/package')
 const out = path.join(dir, 'app')
 fs.mkdirSync(out, { recursive: true })
-execFileSync(
-  path.join(process.env.SystemRoot, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),
-  [
-    '/nologo',
-    '/target:winexe',
-    '/out:' + path.join(out, 'DoubaoTimer.exe'),
-    path.resolve('doubao/Timer.cs'),
-  ],
-  { stdio: 'inherit' },
-)
+for (const program of ['Timer', 'Watchdog'])
+  execFileSync(
+    path.join(process.env.SystemRoot, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),
+    [
+      '/nologo',
+      '/target:winexe',
+      '/out:' + path.join(out, 'Doubao' + program + '.exe'),
+      path.resolve('doubao/' + program + '.cs'),
+    ],
+    { stdio: 'inherit' },
+  )
 await build({
   entryPoints: ['doubao/worker.mjs'],
   external: ['playwright-core'],

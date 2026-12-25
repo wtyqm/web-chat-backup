@@ -1,4 +1,4 @@
-# Web Chat Backup · 豆包后台同步 1.1
+# Web Chat Backup · 豆包后台同步 1.2
 
 本组件面向日常用手机豆包 App 的 Windows 用户。电脑登录 Windows 并联网后，独立的 Chrome 配置定时读取同一豆包账号网页侧栏的对话。日常 Chrome 可以关闭。无需在手机安装其他软件。
 
@@ -6,8 +6,16 @@
 
 1. 使用系统安装的 64 位 Google Chrome，并在这台电脑上完成 Web Chat Backup 的印象笔记授权。程序只读该授权和账号标识。与 Google AI Mode、DeepSeek 的扩展、接收程序、队列分开安装。
 2. 解压独立包，运行 Install.cmd。首次运行 Login.cmd 时，在打开的独立窗口登录手机使用的豆包账号。等历史列表出现后关闭该窗口。
-3. 运行 Enable.cmd。首次配置时会先写入一篇真实对话并回读。以后登录 Windows 时只启动计时器，每天北京时间 22:00 自动同步一次。若这一分钟电脑关机、睡眠或未登录，跳过当天任务，次日 22:00 再运行。失败不会在当天自动重跑。
-4. 日常使用已安装目录 %LOCALAPPDATA%\WebChatBackup-Doubao 中的命令。Status.cmd 显示北京时间的下次运行、进程及最近统计。Sync.cmd 立即检查，Verify.cmd 跳过内容缓存，重新采集本批并与印象笔记对照，必要时会写入。Pause.cmd 让当前轮完成后暂停。Enable.cmd 恢复。RemoveTask.cmd 取消自动启动，保留登录、备份及本地进度。升级先暂停并等待进程退出，安装后重新启用。
+3. 运行 Enable.cmd。首次配置时会先写入一篇真实对话并回读。登录 Windows 后，看护进程会启动计时器，计时器退出后通常约 5 秒恢复。每天北京时间 22:00 自动同步一次。若这一分钟电脑关机、睡眠或未登录，跳过当天任务，次日 22:00 再运行。失败不会在当天自动重跑。
+4. 在 %LOCALAPPDATA%\WebChatBackup-Doubao 中运行 Status.cmd。正常等待时 Enabled、Startup 和 GuardedStartup 都为 True，WatchdogPID 和 TimerPID 都有值，timer.txt 中的 next 是下一次北京时间 22:00。仅有开关或旧的时间记录无法确认计时器仍在运行。
+
+Sync.cmd 立即检查，Verify.cmd 跳过内容缓存，重新采集本批并与印象笔记对照，必要时会写入。漏备后可在每批结束后查看 pending 和 errors，再按需运行 Sync.cmd。Pause.cmd 禁用自动拉起，让当前轮完成后暂停。Enable.cmd 恢复。RemoveTask.cmd 取消登录启动，保留登录、备份及本地进度。升级先暂停并等待进程退出，安装后重新启用。
+
+### 计时器恢复
+
+启用 1.2 时，原登录快捷方式改为启动 DoubaoWatchdog.exe。它用当前用户权限运行，只负责启动和等待 DoubaoTimer.exe。已有计时器时每 5 秒检查一次，计时器退出后只要 enabled 标记仍在就会重新启动。看护和计时器分别限制同一登录会话中只运行一个实例，无需注册 Windows 计划任务。
+
+每天派发前，计时器先登记日期。恢复计时器不会重复派发，也不会补跑已错过的整分钟或中断的同步。若看护本身也退出，需重新登录 Windows 或运行 Enable.cmd。可用 Sync.cmd 手动补备。
 
 ## 备份范围
 
