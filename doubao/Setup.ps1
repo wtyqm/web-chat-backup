@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][ValidateSet('Install','Login','Enable','Pause','Status','Sync','Verify','RemoveTask','First')][string]$Mode)
+param([Parameter(Mandatory)][ValidateSet('Install','Login','Enable','Pause','Status','Sync','Verify','RemoveTask','First','Daily')][string]$Mode)
 $ErrorActionPreference='Stop'
 $root=Join-Path $env:LOCALAPPDATA 'WebChatBackup-Doubao'
 $app=Join-Path $root 'app'
@@ -14,6 +14,37 @@ function Get-DoubaoProcess([string]$program){
  $target=(Get-Item -LiteralPath $root -ErrorAction SilentlyContinue).Target
  if($target){$paths+=Join-Path (@($target)[0]) "app\$program.exe"}
  Get-Process -Name $program -ErrorAction SilentlyContinue | Where-Object {$_.Path -in $paths}
+}
+function Invoke-Daily([datetime]$now){
+ if(!(Test-Path -LiteralPath $flag)){return}
+ $mutex=New-Object Threading.Mutex($false,'Local\WebChatBackup-Doubao-Timer')
+ try {
+  try {$held=$mutex.WaitOne(0)} catch [Threading.AbandonedMutexException] {$held=$true}
+  if(!$held){return}
+  $date=$now.ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+  $marker=Join-Path $root 'last-daily.txt'
+  $log=Join-Path $root 'daily.log'
+  if($now.Hour -ne 22 -or $now.Minute -ne 0){
+   Add-Content -LiteralPath $log -Value "$($now.ToString('s')) outside-window"
+   return
+  }
+  if(Test-Path -LiteralPath $marker){
+   $last=[datetime]::ParseExact((Get-Content -LiteralPath $marker -Raw).Trim(),'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+   if($last -ge $now.Date){return}
+  }
+  if(!(Test-Path -LiteralPath $flag)){return}
+  Set-Content -LiteralPath $marker -Value $date -Encoding Ascii
+  Add-Content -LiteralPath $log -Value "$date dispatched"
+  & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$root\Setup.ps1" -Mode Sync
+  Add-Content -LiteralPath $log -Value "$date result=$LASTEXITCODE"
+ } finally {
+  if($held){$mutex.ReleaseMutex()}
+  $mutex.Dispose()
+ }
+}
+if($Mode -eq 'Daily'){
+ Invoke-Daily ([TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([datetime]::UtcNow,'China Standard Time'))
+ exit
 }
 $live=Get-DoubaoProcess 'DoubaoTimer'
 $guard=Get-DoubaoProcess 'DoubaoWatchdog'
@@ -31,51 +62,70 @@ if($Mode -eq 'Install'){
  exit
 }
 if($Mode -eq 'Login'){& (Join-Path $app 'Login.ps1');exit}
-if($Mode -eq 'Status'){
+if($Mode -in 'Status','Pause','RemoveTask','Enable'){
+ $daily=Join-Path $root 'daily.lnk'
+ $exe="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+ # Let the logged-in desktop launch Chrome with its normal token.
+ $escaped=$daily.Replace("'","''")
+ $arguments="-NoProfile -NonInteractive -WindowStyle Hidden -Command `"`$ErrorActionPreference='Stop'; `$null=[Diagnostics.Process]::Start('$env:SystemRoot\explorer.exe','$escaped')`""
+ $task=Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -eq $name
+ if($task -and ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute -ne $exe -or $task.Actions[0].Arguments -cne $arguments)){throw '同名计划任务已被占用'}
  $startup=Test-Path -LiteralPath $link
- $guarded=$startup -and (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath -eq $watchdog
- [PSCustomObject]@{Enabled=Test-Path -LiteralPath $flag;Startup=$startup;GuardedStartup=$guarded;WatchdogPID=$guard.Id;TimerPID=$live.Id}|Format-List
- if(Test-Path -LiteralPath "$root\timer.txt"){Get-Content -LiteralPath "$root\timer.txt"}
+ if($startup){
+  $item=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
+  if($item.TargetPath -notin @($timer,$watchdog) -or $item.Arguments){throw '启动项路径不符'}
+ }
+}
+if($Mode -eq 'Status'){
+ if($task){$info=$task | Get-ScheduledTaskInfo}
+ [PSCustomObject]@{Enabled=Test-Path -LiteralPath $flag;TaskState=$task.State;NextRun=$info.NextRunTime;LegacyStartup=$startup;WatchdogPID=$guard.Id;TimerPID=$live.Id}|Format-List
+ if(Test-Path -LiteralPath "$root\daily.log"){Get-Content -LiteralPath "$root\daily.log" -Tail 3}
  & $node --no-warnings $worker --status
  exit
 }
 if($Mode -in 'Pause','RemoveTask'){
  if(Test-Path -LiteralPath $flag){Remove-Item -LiteralPath $flag}
- if($Mode -eq 'RemoveTask' -and (Test-Path -LiteralPath $link)){
-  $item=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
-  if($item.TargetPath -notin @($timer,$watchdog) -or $item.Arguments){throw '启动项路径不符'}
-  Remove-Item -LiteralPath $link
- }
- Write-Output '已停止后续轮询。正在执行的同步会正常完成。'
+ if($startup){Remove-Item -LiteralPath $link}
+ if($task -and $Mode -eq 'Pause'){$task | Disable-ScheduledTask | Out-Null}
+ if($task -and $Mode -eq 'RemoveTask'){$task | Unregister-ScheduledTask -Confirm:$false}
+ Write-Output '已停止后续自动同步。正在执行的同步会正常完成。'
  exit
 }
+
 if($Mode -eq 'Enable'){
  $statusPath=Join-Path $root 'status.json'
  $before=$null
  if(Test-Path -LiteralPath $statusPath){$before=Get-Content -LiteralPath $statusPath -Raw|ConvertFrom-Json}
- if(!$before.confirmed -and !$live){
+ if($guard -or $live){throw '请先暂停并等待旧进程退出'}
+ if(!$before.confirmed){
   & $node --no-warnings $worker --first
   if($LASTEXITCODE -ne 0){throw '首次验证失败，请检查登录和授权'}
   $before=Get-Content -LiteralPath $statusPath -Raw|ConvertFrom-Json
   if(!$before.confirmed){throw '尚未验证首条备份'}
  }
- if(!(Test-Path -LiteralPath $timer) -or !(Test-Path -LiteralPath $watchdog)){throw '请更新独立同步程序'}
- $item=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
- if((Test-Path -LiteralPath $link) -and ($item.TargetPath -notin @($timer,$watchdog) -or $item.Arguments)){throw '同名启动项已被占用'}
- $item.TargetPath=$watchdog
- $item.WorkingDirectory=$app
- $item.Description='Web Chat Backup - Doubao (daily 22:00 UTC+8)'
- $item.Save()
- Set-Content -LiteralPath $flag -Value '22:00'
- if(!$guard){Start-Process -FilePath $watchdog -WindowStyle Hidden -WorkingDirectory $app}
- for($i=0;$i -lt 20;$i++){
-  Start-Sleep -Milliseconds 500
-  if((Get-DoubaoProcess 'DoubaoWatchdog') -and (Get-DoubaoProcess 'DoubaoTimer')){
-   Write-Output '已启用每天北京时间 22:00 同步，计时器退出后将自动恢复。'
-   exit
-  }
+ $entry=(New-Object -ComObject WScript.Shell).CreateShortcut($daily)
+ if((Test-Path -LiteralPath $daily) -and $entry.TargetPath -ne $exe){throw '同名快捷方式已被占用'}
+ $entry.TargetPath=$exe
+ $entry.Arguments="-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$root\Setup.ps1`" -Mode Daily"
+ $entry.WorkingDirectory=$root
+ $entry.WindowStyle=7
+ $entry.Save()
+ if(!$task){
+  $trigger=New-ScheduledTaskTrigger -Daily -At '22:00'
+  $trigger.StartBoundary='2025-01-01T22:00:00+08:00'
+  $action=New-ScheduledTaskAction -Execute $exe -Argument $arguments
+  $principal=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+  $settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+  Register-ScheduledTask -TaskName $name -TaskPath '\' -Trigger $trigger -Action $action -Principal $principal -Settings $settings | Out-Null
+ } elseif($task.State -eq 'Disabled'){
+  $task | Enable-ScheduledTask | Out-Null
  }
- throw '未确认看护和计时器同时运行，请检查 Status.cmd。'
+ $check=Get-ScheduledTask -TaskPath '\' -TaskName $name
+ if($check.State -notin 'Ready','Running' -or !($check | Get-ScheduledTaskInfo).NextRunTime){throw '未确认计划任务启用'}
+ Set-Content -LiteralPath $flag -Value '22:00'
+ if($startup){Remove-Item -LiteralPath $link}
+ Write-Output '已启用每天北京时间 22:00 同步。'
+ exit
 }
 $op=@{First='--first';Sync='--run';Verify='--verify'}[$Mode]
 & $node --no-warnings $worker $op
