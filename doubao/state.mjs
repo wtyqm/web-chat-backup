@@ -1,4 +1,23 @@
 import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
+
+// Remove before batch selection and receipt accounting. Keys include the bound account.
+export function filterDaily(byKey, daily, file) {
+  if (!daily) return 0
+  let text
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch (e) {
+    if (e.code === 'ENOENT') return 0
+    throw e
+  }
+  const keys = text.trim().split(/\s+/).filter(Boolean)
+  if (keys.some((k) => !/^[a-f0-9]{40}$/.test(k))) throw Error('invalid-daily-exclusion')
+  const before = byKey.size
+  for (const key of keys) byKey.delete(key)
+  return before - byKey.size
+}
+
 export class Ledger {
   constructor(file) {
     this.db = new DatabaseSync(file)

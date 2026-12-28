@@ -17,6 +17,12 @@ Sync.cmd 立即检查，Verify.cmd 跳过内容缓存，重新采集本批并与
 
 计划任务经桌面打开 daily.lnk。任务成功只代表已请求启动，请结合 daily.log 和 Status.cmd 核对同步结果。派发前先登记日期，重复启动不会再次派发。Sync.cmd 可手动补备，不受时间窗口限制。
 
+### 仅排除自动备份
+
+在安装目录创建 UTF-8 文本 daily-exclude.txt，每行填写本机 doubao.sqlite 的 history 表中对应会话的 k 值（40 位小写十六进制）。只在本机保存。删除对应行即可恢复，下次任务生效。格式错误时自动同步停止并报告 invalid-daily-exclusion。
+
+自动任务在选取批次前跳过这些会话，保留原笔记和回执。visible 仍包含被跳过的会话，excluded 是本轮实际排除数，其余统计只计算未排除的会话。手动 Sync.cmd 和 Verify.cmd 仍可处理这些会话。
+
 ## 备份范围
 
 - 私有笔记本 ai-sessions / doubao-sessions 中每个会话对应一篇 DB- 笔记，另有一篇同步索引。不要手工改写索引或自动笔记。不会联动删除已备份的内容。原话题变化或云端被外部改写时保留原笔记，报告待核对。

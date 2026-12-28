@@ -1,10 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { Ledger } from './state.mjs'
+import { Ledger, filterDaily } from './state.mjs'
 import { Archive, authorize } from './cloud.mjs'
 import { openBrowser, root, identity, discover, collect, digest, retryRead } from './browser.mjs'
 
-const mode = process.argv[2]
+const daily = process.argv[2] === '--daily'
+const mode = daily ? '--run' : process.argv[2]
 if (!['--run', '--first', '--verify', '--status'].includes(mode)) process.exit(2)
 const statusFile = path.join(root, 'status.json')
 if (mode === '--status') {
@@ -17,6 +18,7 @@ const report = {
   start: new Date().toISOString(),
   state: 'running',
   visible: 0,
+  excluded: 0,
   checked: 0,
   changed: 0,
   unchanged: 0,
@@ -56,6 +58,7 @@ async function run() {
     const ids = await retryRead(() => discover(page))
     byKey = new Map(ids.map((id) => [digest(identityHash + ':' + id).slice(0, 40), id]))
     report.visible = ids.length
+    report.excluded = filterDaily(byKey, daily, path.join(root, 'daily-exclude.txt'))
     keys = db.select([...byKey.keys()], mode === '--first' ? 1 : 15)
     log()
     let bytes = 0

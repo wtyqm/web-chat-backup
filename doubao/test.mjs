@@ -2,7 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Archive, reconcile } from './cloud.mjs'
 import { joinWindows, digest } from './browser.mjs'
-import { Ledger } from './state.mjs'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Ledger, filterDaily } from './state.mjs'
 import { unpack } from '../receiver/yinxiang/format.ts'
 const rows = (...ids) =>
   ids.map((id) => ({
@@ -153,4 +156,24 @@ test('temporary site timeout retries twice, auth changes never retry', async () 
     /account-changed/,
   )
   assert.equal(calls.length, 2)
+})
+
+test('daily exclusions apply before selection, never to manual runs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'doubao-filter-'))
+  try {
+    const file = join(dir, 'daily-exclude.txt')
+    const key = 'a'.repeat(40)
+    const other = 'b'.repeat(40)
+    const sessions = new Map([[key, 'main'], [other, 'other']])
+    assert.equal(filterDaily(sessions, true, file), 0)
+    writeFileSync(file, key + '\r\n' + key)
+    assert.equal(filterDaily(sessions, false, file), 0)
+    assert.equal(sessions.size, 2)
+    assert.equal(filterDaily(sessions, true, file), 1)
+    assert.deepEqual([...sessions.keys()], [other])
+    writeFileSync(file, 'bad')
+    assert.throws(() => filterDaily(sessions, true, file), /invalid-daily-exclusion/)
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
 })

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][ValidateSet('Install','Login','Enable','Pause','Status','Sync','Verify','RemoveTask','First','Daily')][string]$Mode)
+param([Parameter(Mandatory)][ValidateSet('Install','Login','Enable','Pause','Status','Sync','Verify','RemoveTask','First','Daily','ScheduledSync')][string]$Mode)
 $ErrorActionPreference='Stop'
 $root=Join-Path $env:LOCALAPPDATA 'WebChatBackup-Doubao'
 $app=Join-Path $root 'app'
@@ -35,7 +35,7 @@ function Invoke-Daily([datetime]$now){
   if(!(Test-Path -LiteralPath $flag)){return}
   Set-Content -LiteralPath $marker -Value $date -Encoding Ascii
   Add-Content -LiteralPath $log -Value "$date dispatched"
-  & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$root\Setup.ps1" -Mode Sync
+  & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$root\Setup.ps1" -Mode ScheduledSync
   Add-Content -LiteralPath $log -Value "$date result=$LASTEXITCODE"
  } finally {
   if($held){$mutex.ReleaseMutex()}
@@ -127,10 +127,10 @@ if($Mode -eq 'Enable'){
  Write-Output '已启用每天北京时间 22:00 同步。'
  exit
 }
-$op=@{First='--first';Sync='--run';Verify='--verify'}[$Mode]
+$op=@{First='--first';Sync='--run';ScheduledSync='--daily';Verify='--verify'}[$Mode]
 & $node --no-warnings $worker $op
 $result=$LASTEXITCODE
-if($result -ne 0 -and $Mode -eq 'Sync'){
+if($result -ne 0 -and $Mode -in 'Sync','ScheduledSync'){
  $status=Get-Content -LiteralPath (Join-Path $root 'status.json') -Raw | ConvertFrom-Json
  if($status.state -in 'login-needed','account-changed','identity-missing'){
   $notice=Join-Path $root 'last-notice'
