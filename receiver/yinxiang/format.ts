@@ -32,7 +32,7 @@ export function unpack(content: string) {
     inflateRawSync(Buffer.from(match[3], 'base64'), { maxOutputLength: 64 * 1024 * 1024 }).toString(),
   )
 }
-function markdown(src: string) {
+export function markdown(src: string) {
   const renderer = new marked.Renderer()
   renderer.html = (token) => xml(token.text)
   renderer.image = (token) => xml(token.text || '图片')

@@ -47,3 +47,7 @@ node installer/build.mjs
 构建后，使用 `node tests/panel.mjs` 检查弹窗与跨平台队列。测试前将 WCB_CHROME 指向本机浏览器程序，运行 `node tests/spa.mjs dist/app/extension chrome` 或 `node tests/spa.mjs dist/app/extension edge`。该测试使用独立浏览器配置和合成页面，移除测试副本的原生通信权限，校验首页新建、切换、暂停、残留旧内容等场景。可通过 WCB_TEST_DIR 指定临时工作目录。
 
 `tests/probe.mjs --write`、`tests/live.ts --write-test-book` 与 `tests/desktop.ps1` 是有真实云端写入的开发验收脚本。仅在已授权的环境中运行，使用本机用户已有的印象笔记授权和 WebChatBackup-QA 测试本。desktop.ps1 还会临时注册本机通信，在已有同名注册时拒绝替换。测试只用合成问答，使用临时浏览器配置，不向真实 DeepSeek 账号发送消息。tests/site.mjs 仅用于在全新的无登录浏览器中探测公开网页入口，若允许匿名提问会提交一个合成问题。
+
+## T3 Code 多模型对话
+
+[独立 T3 备份服务](t3/README.md)在 Windows 上按已完成轮次归档手动对话。原生 Codex 继续由自己的插件处理。此服务需单独安装，常规浏览器扩展安装不会启用它。

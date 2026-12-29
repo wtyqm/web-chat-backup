@@ -319,6 +319,7 @@ function takeParts(m: any, sender: chrome.runtime.MessageSender) {
     throw Error('附件分块不完整，待重试')
   return transfer.parts
 }
+declare const T3_BACKUP: string
 async function fromPage(m: any, sender: chrome.runtime.MessageSender) {
   const parts = takeParts(m, sender)
   const { site, sid } = await context(sender.tab?.url)
@@ -329,6 +330,17 @@ async function fromPage(m: any, sender: chrome.runtime.MessageSender) {
     !(await chrome.permissions.contains({ origins: [origins[site]] }))
   )
     return { enabled: false }
+  // Only the optional T3 package enables the dedicated-tab handoff.
+  if (typeof T3_BACKUP !== 'undefined' && T3_BACKUP && site === GOOGLE && sender.tab?.id != null) {
+    try {
+      const result = await chrome.runtime.sendMessage(T3_BACKUP, {
+        op: 't3OwnsTab', tab: sender.tab.id,
+      })
+      if (result?.owned === true) return { enabled: false, phase: '由 T3 Code 备份' }
+    } catch {
+      // An absent or older bridge leaves normal browser backup enabled.
+    }
+  }
   if (sid !== m.sid) throw Error('会话已切换')
   if (site === 'deepseek' && m.op === 'resolveDeepSeek') {
     if (sender.tab?.incognito) return {}
